@@ -24,7 +24,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from alpamayo_r1 import helper
-from train_decoder_expert import AlpamayoTrainDataset, collate_fn, build_model_with_light_expert
+from trajectory_moe.training.train_decoder_expert import AlpamayoTrainDataset, collate_fn, build_model_with_light_expert
 
 logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", stream=sys.stdout)
 logger = logging.getLogger(__name__)

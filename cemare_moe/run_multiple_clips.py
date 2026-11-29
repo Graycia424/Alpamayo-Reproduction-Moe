@@ -16,16 +16,20 @@ RESULT_FIELDS = ["clip_id", "t0_us", "cameras_config", "camera_names", "seed", "
                  "ade_no_nav", "status", "error"]
 
 
+def add_chunk_arguments(parser):
+    parser.add_argument("--data-root", type=Path)
+    parser.add_argument("--clip-index", type=Path)
+    parser.add_argument("--chunk-ids", default=DEFAULT_CHUNKS)
+    parser.add_argument("--num-clips", type=positive_int, default=100, help="Maximum clips per chunk")
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--manifest", type=Path, help="CSV of clip_id,t0_us observation keys")
     source.add_argument("--clip-ids", help="Comma-separated clip IDs at --t0-us")
     source.add_argument("--clips-file", type=Path, help="Text file with one clip ID per line")
-    parser.add_argument("--data-root", type=Path)
-    parser.add_argument("--clip-index", type=Path)
-    parser.add_argument("--chunk-ids", default=DEFAULT_CHUNKS)
-    parser.add_argument("--num-clips", type=positive_int, default=100, help="Maximum clips per chunk")
+    add_chunk_arguments(parser)
     parser.add_argument("--t0-us", type=int, default=10_000_000)
     parser.add_argument("--model-dir", type=Path, default=Path("/path/to/data/Alpamayo-1.5-10B"))
     parser.add_argument("--vlm-dir", type=Path)
@@ -41,6 +45,27 @@ def parse_args():
     return parser.parse_args()
 
 
+def load_chunk_clip_ids(args):
+    """Read valid clip IDs in requested chunk order, up to the per-chunk limit."""
+    import pandas as pd
+    from dataset import resolve_clip_index
+
+    index = pd.read_parquet(resolve_clip_index(args.data_root, args.clip_index))
+    if "clip_is_valid" in index.columns:
+        index = index.loc[index["clip_is_valid"]]
+    chunks = index["chunk"] if "chunk" in index.columns else index.index.get_level_values("chunk")
+    clip_ids = []
+    for chunk in dict.fromkeys(int(value) for value in args.chunk_ids.split(",") if value.strip()):
+        selected = index.loc[chunks == chunk]
+        if "clip_id" in selected.columns:
+            ids = selected["clip_id"]
+        else:
+            level = "clip_id" if "clip_id" in selected.index.names else 0
+            ids = selected.index.get_level_values(level)
+        clip_ids.extend(ids[:args.num_clips])
+    return list(dict.fromkeys(clip_id.strip() for clip_id in clip_ids if clip_id.strip()))
+
+
 def load_segments(args):
     if args.manifest is not None:
         return read_manifest(args.manifest)
@@ -49,18 +74,7 @@ def load_segments(args):
     elif args.clips_file is not None:
         clip_ids = args.clips_file.read_text(encoding="utf-8-sig").splitlines()
     else:
-        import pandas as pd
-        from dataset import resolve_clip_index
-
-        index = pd.read_parquet(resolve_clip_index(args.data_root, args.clip_index))
-        if "clip_is_valid" in index.columns:
-            index = index.loc[index["clip_is_valid"]]
-        chunks = index["chunk"] if "chunk" in index.columns else index.index.get_level_values("chunk")
-        clip_ids = []
-        for chunk in dict.fromkeys(int(value.strip()) for value in args.chunk_ids.split(",") if value.strip()):
-            selected = index.loc[chunks == chunk]
-            ids = selected["clip_id"] if "clip_id" in selected.columns else selected.index.get_level_values("clip_id" if "clip_id" in selected.index.names else 0)
-            clip_ids.extend(ids[:args.num_clips])
+        return [(clip_id, args.t0_us) for clip_id in load_chunk_clip_ids(args)]
     return list(dict.fromkeys((clip_id.strip(), args.t0_us) for clip_id in clip_ids if clip_id.strip()))
 
 

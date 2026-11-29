@@ -5,7 +5,7 @@
 
 【和其他文件的依赖调用关系】
 向上依赖（调了谁）：
-- 依赖 `trian_single_expert.py` 与局部的数据读取函数。
+- 依赖 `train_single_expert.py` 与局部的数据读取函数。
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from alpamayo_r1 import helper
-from trian_single_expert import AlpamayoTrainDataset, collate_fn, build_model_with_light_expert
+from trajectory_moe.training.train_single_expert import AlpamayoTrainDataset, collate_fn, build_model_with_light_expert
 
 logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", stream=sys.stdout)
 logger = logging.getLogger(__name__)

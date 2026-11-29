@@ -1,16 +1,7 @@
 # -*- coding: utf-8 -*-
-"""
-【适用模型：Alpamayo-R1 (Macro-MoE 数据打标)】
-本文件属于 Alpamayo 项目的轨迹 MoE 前期数据聚类模块。
-璇诲彇鍓?0涓猚hunk鐨勮建杩规暟鎹紝瀵笹T杞ㄨ抗杩涜鑱氱被骞跺彲瑙嗗寲銆?
+"""按轨迹平均加速度和平均曲率的中位数分成四个象限，生成标签和轨迹图。
 
-鍩轰簬 train_decoder_expert.py 鐨勬暟鎹鍙栨柟寮忥細
-- 鍓?0涓猚hunk鐨勬墍鏈塩lip
-- 浠庣2绉掑埌绗?0绉掗噰鏍?
-- 鎻愬彇鏈潵6.4绉?64姝ワ紝姣?.1s)鐨凣T杞ㄨ抗
-- 浣跨敤瀹樻柟 UnicycleAccelCurvatureActionSpace 鎻愬彇鍔犻€熷害鍜屾洸鐜?
-- 鍩轰簬鏇茬巼鍧囧€肩殑鍒嗕綅鏁板垎绠辫仛绫伙紝纭繚姣忎釜绨囧ぇ灏忓钩鍧?
-- 鍙鍖栦粛浣跨敤xy杞ㄨ抗鍧愭爣
+三专家实验可使用同目录的 cluster_gt_trajectories_ak.py，传入 --n-clusters 3。
 """
 
 import os
@@ -27,7 +18,6 @@ import pandas as pd
 import scipy.spatial.transform as spt
 import torch
 from pathlib import Path
-from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA
 import matplotlib.pyplot as plt
@@ -75,7 +65,7 @@ def load_gt_trajectories(clip_ids, t0_offsets_us, num_future_steps=64, time_step
                 clip_id, avdi.features.LABELS.EGOMOTION, types="egomotion"
             )
         except Exception as e:
-            logger.warning(f"鍔犺浇clip {clip_id} 澶辫触: {e}")
+            logger.warning("无法读取片段 %s: %s", clip_id, e)
             continue
 
         for t0_us in t0_offsets_us:
@@ -131,18 +121,14 @@ def compute_actions(action_space, trajectories, hist_xyz, hist_rot, fut_rot, bat
     return np.concatenate(all_actions, axis=0)  # (N, 64, 2)
 
 def cluster_trajectories(actions, n_clusters=4):
-    """基于加速度和曲率均值的 2D 分位数网格分箱，确保每个簇大小平均。"""
-    accel = actions[:, :, 0]      # (N, 64) 鍔犻€熷害
-    curvature = actions[:, :, 1]  # (N, 64) 鏇茬巼
-    
-    mean_accel = np.mean(accel, axis=1)        # (N,)
-    mean_curvature = np.mean(curvature, axis=1)  # (N,)
-    
-    # 2D鍒嗕綅鏁扮綉鏍? 鍔犻€熷害2妗?x 鏇茬巼2妗?= 4绨?
-    accel_bin = (mean_accel >= np.median(mean_accel)).astype(int)  # 0鎴?
-    curv_bin = (mean_curvature >= np.median(mean_curvature)).astype(int)  # 0鎴?
-    labels = accel_bin * 2 + curv_bin  # 0,1,2,3
-    
+    """以两项特征的中位数为界，相等时归入高值一侧。"""
+    if n_clusters != 4:
+        raise ValueError("The 2x2 median grid has four bins. For three clusters, use cluster_gt_trajectories_ak.py.")
+    mean_accel, mean_curvature = actions.mean(axis=1).T
+    accel_bin = (mean_accel >= np.median(mean_accel)).astype(int)
+    curv_bin = (mean_curvature >= np.median(mean_curvature)).astype(int)
+    labels = 2 * accel_bin + curv_bin
+
     flat = actions.reshape(len(actions), -1)
     scaler = StandardScaler()
     flat_norm = scaler.fit_transform(flat)
@@ -174,7 +160,7 @@ def visualize_cluster_trajectories(trajectories, labels, output_dir, max_per_clu
     save_path = Path(output_dir) / "cluster_trajectories_xy.png"
     plt.savefig(save_path, dpi=200, bbox_inches="tight")
     plt.close()
-    logger.info(f"宸蹭繚瀛樿建杩瑰彔鍔犲浘: {save_path}")
+    logger.info("已保存 %s", save_path)
 
 def visualize_cluster_centers(trajectories, labels, output_dir):
     plt.figure(figsize=(8, 6))
@@ -191,7 +177,7 @@ def visualize_cluster_centers(trajectories, labels, output_dir):
     save_path = Path(output_dir) / "cluster_centers_xy.png"
     plt.savefig(save_path, dpi=200, bbox_inches="tight")
     plt.close()
-    logger.info(f"宸蹭繚瀛樹腑蹇冭建杩瑰浘: {save_path}")
+    logger.info("已保存 %s", save_path)
 
 def visualize_pca_distribution(flat_norm, labels, output_dir):
     pca = PCA(n_components=2, random_state=42)
@@ -202,13 +188,13 @@ def visualize_pca_distribution(flat_norm, labels, output_dir):
         plt.scatter(emb_2d[mask, 0], emb_2d[mask, 1], s=10, alpha=0.5, label=f"Cluster {cluster_id}")
     plt.xlabel("PCA-1")
     plt.ylabel("PCA-2")
-    plt.title("Trajectory clusters in PCA space (curvature quantile)")
+    plt.title("Trajectory clusters in PCA space (acceleration and curvature median splits)")
     plt.grid(True)
     plt.legend()
     save_path = Path(output_dir) / "cluster_pca_scatter.png"
     plt.savefig(save_path, dpi=200, bbox_inches="tight")
     plt.close()
-    logger.info(f"宸蹭繚瀛楶CA鏁ｇ偣鍥? {save_path}")
+    logger.info("已保存 %s", save_path)
 
 def visualize_z_profile(trajectories, labels, output_dir):
     plt.figure(figsize=(8, 6))
@@ -224,15 +210,15 @@ def visualize_z_profile(trajectories, labels, output_dir):
     save_path = Path(output_dir) / "cluster_z_profile.png"
     plt.savefig(save_path, dpi=200, bbox_inches="tight")
     plt.close()
-    logger.info(f"宸蹭繚瀛榋鏂瑰悜鏇茬嚎鍥? {save_path}")
+    logger.info("已保存 %s", save_path)
 
 def main():
-    parser = argparse.ArgumentParser(description="鍩轰簬鏇茬巼鐨凣T杞ㄨ抗鑱氱被涓庡彲瑙嗗寲")
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clip-index", default="clip_index.parquet")
     parser.add_argument("--chunk-start", type=int, default=0)
     parser.add_argument("--chunk-end", type=int, default=19)
-    parser.add_argument("--n-clusters", type=int, default=3)
-    parser.add_argument("--output-dir", default="gt_clustering_results_ak_av_3")
+    parser.add_argument("--n-clusters", type=int, choices=(4,), default=4)
+    parser.add_argument("--output-dir", default="gt_clustering_results_ak_av_4")
     parser.add_argument("--max-plot-per-cluster", type=int, default=200)
     args = parser.parse_args()
 
@@ -240,26 +226,26 @@ def main():
     clip_index = clip_index[clip_index["clip_is_valid"]]
     chunk_mask = (clip_index["chunk"] >= args.chunk_start) & (clip_index["chunk"] <= args.chunk_end)
     clip_ids = clip_index[chunk_mask].index.tolist()
-    logger.info(f"浠巆hunk {args.chunk_start}-{args.chunk_end} 鍏辫幏鍙?{len(clip_ids)} 涓猚lip")
+    logger.info("从 chunk %d 到 %d 读取 %d 个片段", args.chunk_start, args.chunk_end, len(clip_ids))
 
     t0_offsets_us = list(range(2_000_000, 13_000_000, 1_000_000))
-    logger.info(f"姣忎釜clip閲囨牱 {len(t0_offsets_us)} 涓椂鍒荤偣 (2s-10s)")
+    logger.info("每个片段采样 %d 个时刻（第 2 至 12 秒）", len(t0_offsets_us))
 
     trajectories, hist_xyz, hist_rot, fut_rot, metadata = load_gt_trajectories(clip_ids, t0_offsets_us)
     if len(trajectories) == 0:
         raise ValueError("没有加载到有效轨迹")
 
-    logger.info("浣跨敤UnicycleAccelCurvatureActionSpace璁＄畻(鍔犻€熷害, 鏇茬巼)...")
+    logger.info("用 UnicycleAccelCurvatureActionSpace 计算加速度和曲率")
     action_space = build_action_space()
     actions = compute_actions(action_space, trajectories, hist_xyz, hist_rot, fut_rot)
     logger.info(f"actions shape: {actions.shape}")
 
-    logger.info(f"寮€濮?D鍒嗕綅鏁扮綉鏍艰仛绫?(n_clusters=4, 鐗瑰緛=鍔犻€熷害+鏇茬巼鍧囧€?...")
-    labels, kmeans, scaler, flat_norm = cluster_trajectories(actions, args.n_clusters)
+    logger.info("按平均加速度和平均曲率划分四个象限")
+    labels, _, scaler, flat_norm = cluster_trajectories(actions, args.n_clusters)
 
     for i in range(args.n_clusters):
         count = np.sum(labels == i)
-        logger.info(f"  绨?{i}: {count} 鏉¤建杩?({100 * count / len(labels):.1f}%)")
+        logger.info("簇 %d: %d 条轨迹 (%.1f%%)", i, count, 100 * count / len(labels))
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(exist_ok=True, parents=True)
@@ -270,9 +256,9 @@ def main():
     np.save(output_dir / "actions.npy", actions)
     with open(output_dir / "cluster_model.pkl", "wb") as f:
         pickle.dump({"scaler": scaler, "method": "quantile_binning"}, f)
-    logger.info(f"鑱氱被缁撴灉宸蹭繚瀛樺埌 {output_dir}/")
+    logger.info("聚类结果已保存到 %s", output_dir)
 
-    logger.info("寮€濮嬬敓鎴愬彲瑙嗗寲鍥捐〃...")
+    logger.info("生成可视化图表")
     visualize_cluster_trajectories(trajectories, labels, output_dir, max_per_cluster=args.max_plot_per_cluster)
     visualize_cluster_centers(trajectories, labels, output_dir)
     visualize_pca_distribution(flat_norm, labels, output_dir)

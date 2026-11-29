@@ -21,7 +21,7 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader
 
-from train_decoder_expert import (
+from trajectory_moe.training.train_decoder_expert import (
     AlpamayoTrainDataset,
     build_model_with_light_expert,
     collate_fn,
