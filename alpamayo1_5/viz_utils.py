@@ -39,7 +39,7 @@ def get_trajectories_xy(pred_xyz: torch.Tensor) -> np.ndarray:
     Returns:
         Array of shape ``[K, T, 2]``.
     """
-    return pred_xyz[0, 0, :, :, :2].cpu().numpy()
+    return pred_xyz[0, 0, :, :, :2].detach().float().cpu().numpy()
 
 
 MIN_AXIS_RANGE_M = 2.0
@@ -98,11 +98,11 @@ def plot_condition(ax: plt.Axes, trajs: np.ndarray, color: str, label: str) -> N
 
 
 def plot_bev_comparison(
-    pred_with_nav: torch.Tensor,
+    pred_with_nav: torch.Tensor | None,
     pred_no_nav: torch.Tensor,
-    pred_counterfactual: torch.Tensor,
-    nav_text: str,
-    nav_text_swapped: str,
+    pred_counterfactual: torch.Tensor | None,
+    nav_text: str | None,
+    nav_text_swapped: str | None,
     gt_future_xyz: torch.Tensor | None = None,
     camera_images: np.ndarray | None = None,
     title: str = "",
@@ -144,23 +144,17 @@ def plot_bev_comparison(
 
     ax = axes[-1]
 
-    nav_orig = _truncate(nav_text)
-    nav_swap = _truncate(nav_text_swapped)
-
     conditions = [
-        (get_trajectories_xy(pred_with_nav), "tab:blue", f'p(traj|nav="{nav_orig}")'),
-        (get_trajectories_xy(pred_no_nav), "tab:red", "p(traj)"),
-        (
-            get_trajectories_xy(pred_counterfactual),
-            "tab:green",
-            f'p(traj|opposite nav="{nav_swap}")',
-        ),
+        (pred_with_nav, "tab:blue", f'p(traj|nav="{_truncate(nav_text or "")}")'),
+        (pred_no_nav, "tab:red", "p(traj)"),
+        (pred_counterfactual, "tab:green", f'p(traj|opposite nav="{_truncate(nav_text_swapped or "")}")'),
     ]
-    for trajs, color, label in conditions:
-        plot_condition(ax, trajs, color, label)
+    for prediction, color, label in conditions:
+        if prediction is not None:
+            plot_condition(ax, get_trajectories_xy(prediction), color, label)
 
     if gt_future_xyz is not None:
-        gt = gt_future_xyz.cpu() if gt_future_xyz.is_cuda else gt_future_xyz
+        gt = gt_future_xyz.detach().float().cpu()
         if gt.dim() == 4:
             g = gt[0, 0, :, :2].numpy()
         else:
@@ -186,6 +180,9 @@ CAMERA_GRID_LAYOUT = {
     0: (1, 0),  # cross_left -> row 1, col 0
     1: (1, 1),  # front_wide -> row 1, col 1
     2: (1, 2),  # cross_right -> row 1, col 2
+    3: (2, 0),  # rear_left
+    4: (2, 1),  # rear_tele
+    5: (2, 2),  # rear_right
     6: (0, 1),  # front_tele -> row 0, col 1
 }
 
@@ -195,15 +192,16 @@ def make_camera_grid(
     camera_indices: torch.Tensor | None = None,
     ncols: int = 3,
 ) -> np.ndarray:
-    """Arrange multi-camera image frames into a 2x3 grid for display.
+    """Arrange the last observed frame from each camera into a grid.
 
     When ``camera_indices`` is provided, cameras are placed in a
     semantically meaningful layout::
 
         Row 0: [      pad       ] [  front_tele  ] [      pad       ]
         Row 1: [  cross_left    ] [  front_wide  ] [  cross_right   ]
+        Row 2: [  rear_left     ] [  rear_tele   ] [  rear_right    ] (when present)
 
-    Falls back to sequential row-major layout if ``camera_indices`` is not provided.
+    Other column counts and unrecognized sensor sets use a row-major layout.
 
     Args:
         image_frames: Shape ``[N_cameras, num_frames, C, H, W]`` uint8 tensors.
@@ -217,14 +215,13 @@ def make_camera_grid(
     frames = last_frames.permute(0, 2, 3, 1).numpy()  # [N, H, W, C]
     h, w = frames.shape[1], frames.shape[2]
 
-    if camera_indices is not None:
-        nrows = 2
+    cam_ids = camera_indices.tolist() if camera_indices is not None else []
+    if ncols == 3 and cam_ids and all(cam_id in CAMERA_GRID_LAYOUT for cam_id in cam_ids):
+        nrows = max(2, 1 + max(CAMERA_GRID_LAYOUT[cam_id][0] for cam_id in cam_ids))
         grid = np.zeros((nrows, ncols, h, w, 3), dtype=frames.dtype)
-        cam_ids = camera_indices.tolist()
         for i, cam_id in enumerate(cam_ids):
-            if cam_id in CAMERA_GRID_LAYOUT:
-                r, c = CAMERA_GRID_LAYOUT[cam_id]
-                grid[r, c] = frames[i]
+            r, c = CAMERA_GRID_LAYOUT[cam_id]
+            grid[r, c] = frames[i]
         rows = [np.concatenate(grid[r], axis=1) for r in range(nrows)]
         return np.concatenate(rows, axis=0)
 

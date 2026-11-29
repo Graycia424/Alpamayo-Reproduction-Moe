@@ -31,7 +31,7 @@ import collections.abc
 
 MIN_PIXELS = 163840
 MAX_PIXELS = 196608
-BASE_PROCESSOR_NAME = "/path/to/data/Qwen3-VL-2B-Instruct"
+BASE_PROCESSOR_NAME = "Qwen/Qwen3-VL-2B-Instruct"
 
 CAMERA_DISPLAY_NAMES = {
     0: "Front left camera",
