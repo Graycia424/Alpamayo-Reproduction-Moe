@@ -64,6 +64,12 @@ python -m trajectory_moe.evaluation.compare_routes compare \
 
 `image-only` 需要按该输入训练的 `--router-checkpoint`，文件包含 `router_input` 和 `state_dict`。每个片段共享一次 CoC 和一次专家选择。先保持解码条件相同来比较路由方式，再固定路由输入来比较解码条件。
 
+## 实习回看
+
+实习时，我想让轻量解码器分别学习不同的驾驶模式。真实轨迹里就有速度、加速度和转向信息，可以用来给训练片段分组。推理时，路由器根据当前观测和行驶历史，为整条轨迹选一位专家。后来读到 D³-MoE（2026 年 6 月）时，我看到它也用真实轨迹的运动学特征监督路由，但把横向和纵向运动分开，各自选择专家。[实习评测记录](DATASET_ANALYSIS.md) · [D³-MoE 方法](https://arxiv.org/html/2606.04884v1#S2.SS2)
+
+回看那个命中簇 0、轨迹误差仍然很大的片段，我想知道，在相同输入下，另外两位专家会不会预测得更准？DeltaForge（2026 年 11 月）在 Alpamayo 1.5 上用各专家实际生成轨迹的误差训练路由器。我在这次回看中补了逐片段对照，让三个冻结专家从相同噪声出发，检验运动学簇指向的专家是否也给出了误差最低的轨迹。[DeltaForge 方法](https://arxiv.org/html/2611.11856v1#S3.SS4) · [逐片段评测](evaluation/eval_moe.py)
+
 ## 代码
 
 - [运动学聚类](clustering/)和[专家及路由训练](training/)
