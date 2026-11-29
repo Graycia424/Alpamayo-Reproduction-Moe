@@ -19,6 +19,12 @@ The R1 prototype reuses NVIDIA’s vision-language backbone, trajectory represen
 
 On the same 9,620 segments, the router matched the cluster label **95.80%** of the time (9,216 matches). Always choosing expert 0, the most frequent label, scored **90.50%** (8,706 matches). The router matched **510 more labels, a gain of 5.30 percentage points**. [Segment records](trajectory_moe/evaluation/eval_moe_results.csv)
 
+From the repository root, use Python’s standard library to recompute these counts and mean minADE from the four bundled CSVs. The output also counts the shared segment keys. The 9,620 MoE segments and 2,805 R1 baseline segments have zero keys in common.
+
+```bash
+python -m trajectory_moe.evaluation.summarize_records
+```
+
 To test whether routing also improves trajectory accuracy, I implemented a paired comparison against one expert selected on validation data. Both modes decode six trajectories per segment with the same initial noise. [R1 experiment guide](trajectory_moe/README.md)
 
 Each 8-layer decoder has about 734 million parameters. At two bytes per BF16 parameter, its weights occupy **1.47 GB per expert**. Action projections and runtime memory are counted separately.
@@ -29,7 +35,7 @@ The local evaluator varies camera inputs while holding the model weights fixed. 
 
 ## Reproduce a segment
 
-Use Python 3.11 and a CUDA-enabled PyTorch build for your GPU. Run commands from the repository root. Bring the R1 model, the MoE checkpoint directory containing `router.pt` and `expert_0.pt` through `expert_2.pt`, and an extracted PhysicalAI dataset. The data layout is documented in the [R1 experiment guide](trajectory_moe/README.md).
+Use Python 3.11, CUDA-enabled PyTorch, the NVIDIA R1 model and extracted PhysicalAI data. The segment demo also needs trained project weights. With your training segments and cluster labels, train the three cluster experts and the router, then run joint fine-tuning. Its default output `moe_checkpoints/final/` contains `router.pt` and `expert_0.pt` through `expert_2.pt`. Point `R1_MOE` at that directory. Run the commands from the repository root. [Training stages and checkpoint paths](trajectory_moe/README.md#训练生成推理权重) · [Dataset layout](trajectory_moe/README.md#数据和权重)
 
 ```bash
 python -m pip install -r requirements-inference.txt

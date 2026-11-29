@@ -18,6 +18,24 @@ $DATA_ROOT/
 
 R1 输入为前向广角、前向长焦和左右侧视的历史帧。用 CSV 提供唯一的 `clip_id,t0_us`，其中 `t0_us` 是片段内观察时刻，单位是微秒。按 clip 划分和冻结验证集与测试集。按 chunk 选择数据时可通过 `--clip-index` 指定索引。
 
+### 训练生成推理权重
+
+用已有的三簇训练标签，或从[运动学聚类脚本](clustering/)生成含 `clip_id,t0_us,cluster_label` 的 CSV。为模型和数据设置上文的 `R1_MODEL`、`DATA_ROOT`，将 `CLUSTER_LABELS` 指向该 CSV。以下命令使用 Bash，从仓库根目录运行。训练数据位于默认的 chunk 0–179。若自选训练集，对三阶段传入相同的训练 chunk 范围，并在聚类时排除验证和测试 clip。
+
+```bash
+export PHYSICAL_AI_AV_ROOT="$DATA_ROOT"
+train_args=(--base-model-dir "$R1_MODEL" --cluster-labels "$CLUSTER_LABELS"
+            --clip-index "$DATA_ROOT/metadata/clip_index.parquet")
+for cluster in 0 1 2; do
+  python -m trajectory_moe.training.train_cluster_expert "${train_args[@]}" --cluster-id "$cluster"
+done
+python -m trajectory_moe.training.train_router "${train_args[@]}"
+python -m trajectory_moe.training.train_moe_finetune "${train_args[@]}" --data-root "$DATA_ROOT"
+export R1_MOE="$PWD/moe_checkpoints/final"
+```
+
+联合微调从 `cluster_expert_checkpoints/expert_{0,1,2}/checkpoint-9000/decoder_expert.pt` 分别加载三位专家，从 `router_checkpoints/final/router.pt` 加载路由器。专家训练默认每 1,000 步保存一次，运行至 10,000 步。联合微调将路由器、各专家及其动作投影写入推理入口所需的目录。[专家训练](training/train_cluster_expert.py) · [路由训练](training/train_router.py) · [联合微调](training/train_moe_finetune.py)
+
 ## 相同预算下比较 Top-1 与固定专家
 
 从仓库根目录运行。先离线逐个运行验证集专家，按所有专家共同成功的片段选择平均 minADE₆ 最低的专家，将输出的 ID 填入 `FIXED_EXPERT`。然后在相同测试清单上实际运行两个在线模式。

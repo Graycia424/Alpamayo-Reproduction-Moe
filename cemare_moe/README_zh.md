@@ -25,6 +25,13 @@ python -m cemare_moe.inference_ade --model-dir "$A15_MODEL" --data-root "$DATA_R
   --clip-id "$CLIP_ID" --t0-us 10000000 --cameras-config 4_cam \
   --visualize --output-image outputs/a15_bev.png
 
+```
+
+将 `CLIP_ID` 设为本地已解压且第 10 秒有数据的 clip，在仓库根目录运行下面的第一条命令新建单片段 `test.csv`。扩大对照时，每个唯一的 clip 与观察时刻写一行，时刻单位为微秒，各相机配置复用同一份清单。
+
+```bash
+printf 'clip_id,t0_us\n%s,10000000\n' "$CLIP_ID" > test.csv
+
 python -m cemare_moe.run_multiple_clips --model-dir "$A15_MODEL" --data-root "$DATA_ROOT" \
   --manifest test.csv --cameras-config 4_cam --no-add-timestamp --output-dir outputs/a15_4cam
 ```
@@ -32,3 +39,9 @@ python -m cemare_moe.run_multiple_clips --model-dir "$A15_MODEL" --data-root "$D
 保持 `clip_id,t0_us` 清单和种子一致。增加后视可用 `4_cam_plus_rl`、`4_cam_plus_rr`、`4_cam_plus_rt` 或 `7_cam`。替换实验用 `cross_front_rl`、`cross_front_rr` 或 `cross_front_rt`，均保留前向广角和两路侧视，用一路后视替换前向长焦。
 
 CSV 记录实际视角、观察时刻、minADE₆ 和失败原因。计算配对差值时，按 `(clip_id, t0_us)` 对齐各组成功记录。多 GPU 可用 `python -m cemare_moe.launch_parallel`，沿用模型、数据、样本清单和相机参数，通过 `--devices` 指定设备。
+
+## 其他示例
+
+目录中的[早期 R1 单片段示例](r1_inferrence.py)和 [R1 评测脚本](r1_inference_evaluation.py)使用原始 R1 模型。运行按片段选专家的解码器，可使用 [R1 MoE 推理入口](../README_zh.md#复现一个片段)。
+
+运行 [1.5 notebooks](../notebooks/) 时，将内核工作目录设为 `notebooks/`，并在 `PYTHONPATH` 中加入仓库根目录以导入本地包。基础推理、相机数量和 VQA 三个 notebook 从当前目录读取带 `clip_id` 列的 `clip_ids.parquet`。导航示例读取仓内的[导航样本](../notebooks/nav_demo_samples.json)。这些示例还需要 1.5 模型和 PhysicalAI 数据，相机数量与 VQA 示例也会导入 `physical_ai_av`。

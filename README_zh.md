@@ -19,6 +19,12 @@ R1 原型沿用 NVIDIA 的视觉语言骨干、轨迹表示和 Flow Matching 采
 
 在同一批 9,620 个片段上，路由器有 9,216 次选中聚类标签对应的专家，命中率为 **95.80%**。始终选择样本最多的专家 0，命中 8,706 次，命中率为 **90.50%**。按片段路由**净多命中 510 个，提高 5.30 个百分点**。[逐片段记录](trajectory_moe/evaluation/eval_moe_results.csv)
 
+在仓库根目录运行以下命令，只需 Python 标准库即可从四份 CSV 复算命中数与平均 minADE，并核对共同片段。MoE 的 9,620 个片段与 R1 基线的 2,805 个片段按片段 ID 和观察时刻求交集，共有 0 个。
+
+```bash
+python -m trajectory_moe.evaluation.summarize_records
+```
+
 为检验按片段选专家能否进一步降低轨迹误差，我实现了与验证集选定的固定专家的配对评测。两组在同一片段上使用相同的初始噪声，各生成六条候选轨迹。[R1 实验说明](trajectory_moe/README.md)
 
 单个 8 层解码专家约有 7.34 亿个参数。按 BF16 每个参数 2 字节计算，**每个专家的权重约占 1.47 GB**。动作输入输出投影和运行时显存另计。
@@ -29,7 +35,7 @@ R1 原型沿用 NVIDIA 的视觉语言骨干、轨迹表示和 Flow Matching 采
 
 ## 复现一个片段
 
-使用 Python 3.11 和适配 GPU 的 CUDA 版 PyTorch，从仓库根目录运行。准备 R1 模型、含 `router.pt` 和 `expert_0.pt` 至 `expert_2.pt` 的 MoE 检查点目录，以及已解压的 PhysicalAI 数据集。数据目录结构见 [R1 实验说明](trajectory_moe/README.md)。
+使用 Python 3.11、适配 GPU 的 CUDA 版 PyTorch、NVIDIA R1 模型和已解压的 PhysicalAI 数据。片段演示还需要训练好的项目权重。用训练片段和聚类标签分别训练三位专家和路由器，再做联合微调，默认输出 `moe_checkpoints/final/`，包含 `router.pt` 和 `expert_0.pt` 至 `expert_2.pt`。把 `R1_MOE` 指向该目录，从仓库根目录运行以下命令。[训练步骤和检查点路径](trajectory_moe/README.md#训练生成推理权重) · [数据目录结构](trajectory_moe/README.md#数据和权重)
 
 ```bash
 python -m pip install -r requirements-inference.txt
