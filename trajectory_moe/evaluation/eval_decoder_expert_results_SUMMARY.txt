@@ -1,10 +1,10 @@
-📊 EVAL_DECODER_EXPERT_RESULTS.CSV - 大型专家评估统计摘要
+📊 EVAL_DECODER_EXPERT_RESULTS.CSV - Prefill 单专家评估统计摘要
 
 文件路径：trajectory_moe/evaluation/eval_decoder_expert_results.csv
 生成时间：2026-04-23
 
 📌 数据集信息
-  • 描述：大型专家（28层, 3584-dim）验证集评估
+  • 描述：使用 prefill 上下文的单解码器评估
   • 样本数：2,805 个 （与基线Decoder相同）
   • 数据形式：chunk, clip_id, t0_us, min_ade
 
@@ -15,21 +15,10 @@
   • 最大值：19.347637 m
   • 标准差：1.561450 m
 
-💡 用途
-  用于评估未经微调的大型专家的性能。
-  这代表MoE中一个专家被单独使用时的性能基准。
-
-📊 性能对标
-  • 基线Decoder (28层):   0.8652 m
-  • 大型专家 (28层):      1.6850 m (差 +94.8%)
-  
-  说明：虽然大型专家和基线Decoder参数量相同，但性能明显更差。
-       这表明大型专家需要通过MoE框架中的路由和其他专家配合才能发挥作用。
-
-⚠️ 关键观察
-  • 单个大型专家性能最差（1.6850m）
-  • 这说明MoE中的分工至关重要
-  • 三个专家共同工作（1.1134m）优于单个专家
+与 R1 基线的同片段对照
+  eval_samples_results.csv 和本表覆盖相同的 2,805 个 (clip_id, t0_us)。
+  基线平均 minADE 为 0.865216 m，本表为 1.685041 m，平均误差高 0.819826 m。
+  eval_moe_results.csv 记录了另一组 9,620 个片段，与本表的片段交集为 0。
 
 🔗 相关文件
   • eval_samples_results.csv - 基线评估

@@ -4,7 +4,7 @@
 生成时间：2026-04-23
 
 📌 数据集信息
-  • 描述：基线（单个28层Decoder）验证集评估
+  • 描述：Alpamayo R1 基线解码器评估
   • 样本数：2,805 个
   • 数据形式：chunk, clip_id, t0_us, min_ade, coc (Chain of Thought)
 
@@ -16,9 +16,9 @@
   • 标准差：1.003071 m
 
 💡 用途
-  用作MoE系统的性能基准，评估MoE相对于单个Decoder的改进或降低。
+  同一批 2,805 个片段也用于 eval_light_expert_results.csv 和 eval_decoder_expert_results.csv。按 (clip_id, t0_us) 对齐后，可以逐片段比较三套结果。
   
 🔗 相关文件
   • eval_moe_results.csv        - MoE完整系统评估
   • eval_light_expert_results.csv - 轻量专家评估
-  • eval_decoder_expert_results.csv - 大型专家评估
+  • eval_decoder_expert_results.csv - Prefill 单专家评估
