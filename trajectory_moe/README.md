@@ -44,6 +44,11 @@ python -m trajectory_moe.evaluation.compare_routes compare \
 
 官方基线可用 `python -m trajectory_moe.evaluation.eval_sample_inference`，独立训练的轻量单专家可用 `python -m trajectory_moe.evaluation.eval_single_expert`。它们接受相同的清单和采样参数，保留各自的推理条件。
 
+## 权重估算与精度情景
+
+- **单个 8 层专家的 BF16 解码器权重约 1.47 GB。** 按配置累加注意力、MLP 和归一化层的参数，共约 7.34 亿个参数。BF16 每参数占 2 字节，合计约 1.47 GB。动作输入输出投影、其他专家、VLM 和运行缓存另计。 [专家配置](training/train_decoder_expert.py#L38-L49)
+- **在给定条件下，平均 minADE₆ 可减少约 0.036 m。** 历史评测中有 689 / 9,620 个片段选了专家 0 以外的专家。若固定专家为 0，在相同采样设置下改选片段平均少 0.50 m，其余片段误差相同，那么全体的平均降幅为 `689 ÷ 9,620 × 0.50 m ≈ 0.036 m`。其中 0.50 m 是情景假设。 [历史路由记录](evaluation/eval_moe_results.csv)
+
 ## CoC 对照
 
 使用 `python -m trajectory_moe.inference.inference_moe_eval --checkpoint "$BUNDLED_MOE" --data-root "$DATA_ROOT" --manifest test.csv` 评估打包的 `AlpamayoR1MoE` 权重。用 `--router-input coc-image` 或 `image-only` 控制选专家时使用的特征，用 `--decoder-context coc` 或 `prefill` 控制专家解码的上下文。

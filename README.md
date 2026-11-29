@@ -17,6 +17,8 @@ I built this internship project on NVIDIA Alpamayo. For R1, I trained lightweigh
 
 The R1 prototype reuses NVIDIA's vision-language backbone, trajectory representation and flow-matching sampler. My work covers kinematic clustering of driving segments, training the decoder experts, and routing an entire trajectory to one expert. The prefill router matched the cluster-assigned expert on **9,216 of 9,620 segments (95.80%)**. The evaluation setup and next comparison are described in the [R1 experiment guide](trajectory_moe/README.md).
 
+The 8-layer decoder has an estimated **1.47 GB of BF16 weights per expert**. Action projections and runtime memory are counted separately.
+
 ## Alpamayo 1.5 camera study
 
 The local evaluator varies camera inputs while holding the model weights fixed. See the [camera ablations](cemare_moe/README.md) for the view presets, internship results and repeatable evaluation commands.
@@ -35,7 +37,7 @@ python -m trajectory_moe.inference.inference_moe \
 
 Set the four shell variables to your local paths and clip ID. The command logs the selected expert and minADE₆ and writes the candidate trajectories and ground truth as a BEV figure. Use `--vlm-dir` to supply a local Qwen3-VL config and processor directory when needed.
 
-The research review added the shared segment manifest and noise, fixed-expert and all-expert evaluation modes, paired-result reporting, camera coverage logging, and per-segment routing weights for joint training. The next model run will measure the paired accuracy and latency of Top-1 routing against a fixed expert.
+The research review added the shared segment manifest and noise, fixed-expert and all-expert evaluation modes, paired-result reporting, camera coverage logging, and per-segment routing weights for joint training.
 
 ## Upstream
 
