@@ -21,7 +21,7 @@ On the same 9,620 segments, the router matched the cluster label **95.80%** of t
 
 To test whether routing also improves trajectory accuracy, I implemented a paired comparison against one expert selected on validation data. Both modes decode six trajectories per segment with the same initial noise. [R1 experiment guide](trajectory_moe/README.md)
 
-The 8-layer decoder has an estimated **1.47 GB of BF16 weights per expert**. Action projections and runtime memory are counted separately.
+Each 8-layer decoder has about 734 million parameters. At two bytes per BF16 parameter, its weights occupy **1.47 GB per expert**. Action projections and runtime memory are counted separately.
 
 ## Alpamayo 1.5 camera study
 
