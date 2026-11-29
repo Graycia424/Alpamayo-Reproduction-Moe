@@ -72,6 +72,7 @@ class FlowMatching(BaseDiffusion):
         inference_guidance_weight: float | None = None,
         temperature: float = 1.0,
         *args,
+        initial_noise: torch.Tensor | None = None,
         **kwargs,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """Sample data from the model.
@@ -116,6 +117,7 @@ class FlowMatching(BaseDiffusion):
                 inference_guidance_weight=inference_guidance_weight,
                 use_classifier_free_guidance=use_classifier_free_guidance,
                 temperature=temperature,
+                initial_noise=initial_noise,
             )
         else:
             raise ValueError(f"Invalid integration method: {int_method}")
@@ -155,6 +157,7 @@ class FlowMatching(BaseDiffusion):
         inference_guidance_weight: float | None = None,
         use_classifier_free_guidance: bool | None = None,
         temperature: float = 1.0,
+        initial_noise: torch.Tensor | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """Euler integration for flow matching.
 
@@ -177,7 +180,12 @@ class FlowMatching(BaseDiffusion):
                 The final sampled tensor [B, *x_dims] if return_all_steps is False,
                 otherwise a tuple of all sampled tensors [B, T, *x_dims] and the time steps [T].
         """
-        x = torch.randn(batch_size, *self.x_dims, device=device) * temperature
+        shape = (batch_size, *self.x_dims)
+        if initial_noise is None:
+            initial_noise = torch.randn(shape, device=device)
+        elif initial_noise.shape != shape:
+            raise ValueError(f"Expected initial_noise shape {shape}, got {tuple(initial_noise.shape)}")
+        x = initial_noise.to(device=device) * temperature
         time_steps = torch.linspace(0.0, 1.0, inference_step + 1, device=device)
         n_dim = len(self.x_dims)
         if return_all_steps:

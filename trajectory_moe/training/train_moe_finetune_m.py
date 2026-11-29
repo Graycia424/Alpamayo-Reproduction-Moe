@@ -13,7 +13,6 @@
 
 from __future__ import annotations
 import argparse
-import copy
 import logging
 import os
 import sys
@@ -27,18 +26,15 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader, DistributedSampler
-from transformers import AutoModel
 
-from train_decoder_expert import (
-    AlpamayoTrainDataset,
-    build_model_with_light_expert,
-    collate_fn,
-    LIGHT_EXPERT_CFG,
-    LIGHT_ACTION_IN_PROJ_CFG,
+from trajectory_moe.training.train_moe_finetune import (
+    build_moe_model,
+    compute_expert_fm_loss,
+    flow_matching_inputs,
+    route_weighted_fm_loss,
 )
-from train_router import ExpertRouter, RouterTrainDataset, router_collate_fn, get_vlm_last_hidden
+from trajectory_moe.training.train_router import RouterTrainDataset, router_collate_fn
 from alpamayo_r1 import helper
-from alpamayo_r1.models.alpamayo_r1 import AlpamayoR1
 
 logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", stream=sys.stdout)
 logger = logging.getLogger(__name__)
@@ -47,107 +43,16 @@ logger = logging.getLogger(__name__)
 def setup_ddp():
     dist.init_process_group(backend="nccl")
     rank = dist.get_rank()
-    torch.cuda.set_device(rank)
-    return rank, dist.get_world_size()
-
-
-def build_moe_model(model_dir: str, expert_paths: list[str], router_path: str,
-                     num_experts: int, device: str, dtype: torch.dtype):
-    """Build MoE model: VLM (frozen) + N experts + router (all trainable)."""
-    import hydra.utils as hyu
-
-    # Build base model to get VLM and action_space
-    base_model = build_model_with_light_expert(model_dir, device, dtype)
-
-    # Build N expert copies and load pretrained weights
-    experts, in_projs, out_projs = nn.ModuleList(), nn.ModuleList(), nn.ModuleList()
-    expert_text_config = copy.deepcopy(base_model.vlm.config.text_config)
-    for k, v in LIGHT_EXPERT_CFG.items():
-        if k != "dtype":
-            setattr(expert_text_config, k, v)
-
-    for i, epath in enumerate(expert_paths):
-        expert = AutoModel.from_config(expert_text_config).to(device=device, dtype=dtype)
-        del expert.embed_tokens
-        in_proj = hyu.instantiate(
-            LIGHT_ACTION_IN_PROJ_CFG,
-            in_dims=base_model.action_space.get_action_space_dims(),
-            out_dim=LIGHT_EXPERT_CFG["hidden_size"],
-        ).to(device=device, dtype=dtype)
-        out_proj = nn.Linear(
-            LIGHT_EXPERT_CFG["hidden_size"],
-            base_model.action_space.get_action_space_dims()[-1],
-        ).to(device=device, dtype=dtype)
-
-        ckpt = torch.load(epath, map_location=device)
-        expert.load_state_dict(ckpt["expert"])
-        in_proj.load_state_dict(ckpt["action_in_proj"])
-        out_proj.load_state_dict(ckpt["action_out_proj"])
-        experts.append(expert)
-        in_projs.append(in_proj)
-        out_projs.append(out_proj)
-        logger.info("Loaded expert %d from %s", i, epath)
-
-    # Load router
-    vlm_hidden_dim = base_model.vlm.config.text_config.hidden_size
-    router = ExpertRouter(vlm_hidden_dim, num_experts).to(device=device, dtype=dtype)
-    router.load_state_dict(torch.load(router_path, map_location=device))
-    logger.info("Loaded router from %s", router_path)
-
-    # Freeze VLM, unfreeze experts + router
-    for p in base_model.parameters():
-        p.requires_grad = False
-    for m in [experts, in_projs, out_projs, router]:
-        for p in m.parameters():
-            p.requires_grad = True
-
-    return base_model, experts, in_projs, out_projs, router
-
-
-def compute_expert_fm_loss(model, expert, in_proj, out_proj, gt_actions, prefill_cache,
-                           n_diffusion_tokens, device, dtype):
-    """Compute flow-matching loss for a single expert."""
-    B = gt_actions.shape[0]
-    t = torch.rand(B, device=device, dtype=dtype)
-    noise = torch.randn_like(gt_actions)
-    t_bc = t[:, None, None]
-    x_t = (1 - t_bc) * noise + t_bc * gt_actions
-    target = gt_actions - noise
-
-    prefill_seq_len = prefill_cache.get_seq_length()
-    position_ids = torch.arange(n_diffusion_tokens, device=device)
-    position_ids = position_ids[None, None, :].expand(3, B, -1).clone() + prefill_seq_len
-
-    attention_mask = torch.zeros(
-        (B, 1, n_diffusion_tokens, prefill_seq_len + n_diffusion_tokens),
-        dtype=dtype, device=device,
-    )
-
-    forward_kwargs = {}
-    if model.config.expert_non_causal_attention:
-        forward_kwargs["is_causal"] = False
-
-    embeds = in_proj(x_t, t_bc)
-    if embeds.dim() == 2:
-        embeds = embeds.view(B, n_diffusion_tokens, -1)
-
-    expert_out = expert(
-        inputs_embeds=embeds, position_ids=position_ids,
-        past_key_values=prefill_cache, attention_mask=attention_mask,
-        use_cache=True, **forward_kwargs,
-    )
-    prefill_cache.crop(prefill_seq_len)
-
-    last_hidden = expert_out.last_hidden_state[:, -n_diffusion_tokens:]
-    pred = out_proj(last_hidden).view(B, *model.action_space.get_action_space_dims())
-    return F.mse_loss(pred, target)
+    local_rank = int(os.environ.get("LOCAL_RANK", rank))
+    torch.cuda.set_device(local_rank)
+    return rank, local_rank, dist.get_world_size()
 
 
 def train(args):
     ddp = dist.is_available() and int(os.environ.get("WORLD_SIZE", 1)) > 1
     if ddp:
-        rank, world_size = setup_ddp()
-        device = f"cuda:{rank}"
+        rank, local_rank, world_size = setup_ddp()
+        device = f"cuda:{local_rank}"
     else:
         rank, world_size = 0, 1
         device = args.device
@@ -162,10 +67,10 @@ def train(args):
     )
 
     if ddp:
-        router = DDP(router, device_ids=[rank])
-        experts = nn.ModuleList([DDP(e, device_ids=[rank]) for e in experts])
-        in_projs = nn.ModuleList([DDP(m, device_ids=[rank]) for m in in_projs])
-        out_projs = nn.ModuleList([DDP(m, device_ids=[rank]) for m in out_projs])
+        router = DDP(router, device_ids=[local_rank])
+        experts = nn.ModuleList([DDP(e, device_ids=[local_rank]) for e in experts])
+        in_projs = nn.ModuleList([DDP(m, device_ids=[local_rank]) for m in in_projs])
+        out_projs = nn.ModuleList([DDP(m, device_ids=[local_rank]) for m in out_projs])
 
     all_params = list(router.parameters())
     for m in [experts, in_projs, out_projs]:
@@ -178,7 +83,9 @@ def train(args):
     chunk_mask = (clip_index["chunk"] >= args.chunk_start) & (clip_index["chunk"] <= args.chunk_end)
     clip_ids = clip_index[chunk_mask].index.tolist()
 
-    dataset = RouterTrainDataset(cluster_labels_path=args.cluster_labels, clip_ids=clip_ids)
+    dataset = RouterTrainDataset(cluster_labels_path=args.cluster_labels, clip_ids=clip_ids, data_root=args.data_root)
+    if not len(dataset):
+        raise ValueError("No training segments with cluster labels in the selected chunks")
     sampler = DistributedSampler(dataset, num_replicas=world_size, rank=rank, shuffle=True) if ddp else None
     dataloader = DataLoader(
         dataset, batch_size=args.batch_size, shuffle=(sampler is None),
@@ -186,7 +93,11 @@ def train(args):
     )
 
     step = 0
+    epoch = 0
     while step < args.max_steps:
+        if sampler is not None:
+            sampler.set_epoch(epoch)
+        epoch += 1
         for batch in dataloader:
             if step >= args.max_steps:
                 break
@@ -257,15 +168,15 @@ def train(args):
 
                 # Trajectory loss: Gumbel-Softmax weighted sum of per-expert FM losses
                 weights = F.gumbel_softmax(logits, tau=args.gumbel_tau, hard=False)
-                n_diff = base_model.action_space.get_action_space_dims()[0]
-
-                loss_traj = torch.tensor(0.0, device=device, dtype=dtype)
-                for eid in range(args.num_experts):
-                    expert_loss = compute_expert_fm_loss(
-                        base_model, experts[eid], in_projs[eid], out_projs[eid],
-                        gt_actions, prefill_cache, n_diff, device, dtype,
+                noisy, t, target = flow_matching_inputs(gt_actions)
+                expert_losses = [
+                    compute_expert_fm_loss(
+                        base_model, expert, in_proj, out_proj, noisy, t, target, prefill_cache,
+                        attention_mask, vlm_out.rope_deltas,
                     )
-                    loss_traj = loss_traj + weights[:, eid].mean() * expert_loss
+                    for expert, in_proj, out_proj in zip(experts, in_projs, out_projs, strict=True)
+                ]
+                loss_traj = route_weighted_fm_loss(expert_losses, weights)
 
                 loss = loss_routing + args.alpha * loss_traj
 
@@ -316,6 +227,7 @@ def main():
     parser.add_argument("--gumbel-tau", type=float, default=1.0, help="Gumbel-Softmax temperature")
     parser.add_argument("--base-model-dir", type=str, default="/path/to/models/Alpamayo-R1-10B")
     parser.add_argument("--output-dir", type=str, default="./moe_checkpoints")
+    parser.add_argument("--data-root", type=Path)
     parser.add_argument("--clip-index", type=str,
                         default="/path/to/data/PhysicalAI-Autonomous-Vehicles/clip_index.parquet")
     parser.add_argument("--chunk-start", type=int, default=0)

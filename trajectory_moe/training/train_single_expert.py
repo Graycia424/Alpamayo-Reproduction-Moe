@@ -146,11 +146,15 @@ def collate_fn(batch):
 # ---------------------------------------------------------------------------
 # Build model with lightweight expert
 # ---------------------------------------------------------------------------
-def build_model_with_light_expert(model_dir: str, device: str, dtype: torch.dtype) -> AlpamayoR1:
+def build_model_with_light_expert(
+    model_dir: str, device: str, dtype: torch.dtype, *, vlm_dir: Path | None = None
+) -> AlpamayoR1:
     """Load pretrained AlpamayoR1, replace expert/in_proj/out_proj with lightweight versions."""
     import hydra.utils as hyu
 
-    model = AlpamayoR1.from_pretrained(model_dir, torch_dtype=dtype).to(device=device, dtype=dtype)
+    from trajectory_moe.evaluation.models import load_model
+
+    model = load_model(AlpamayoR1, model_dir, dtype, vlm_dir=vlm_dir).to(device=device, dtype=dtype)
 
     # Override expert_cfg in config for lightweight expert
     config = model.config
@@ -169,10 +173,10 @@ def build_model_with_light_expert(model_dir: str, device: str, dtype: torch.dtyp
     new_in_proj = hyu.instantiate(
         LIGHT_ACTION_IN_PROJ_CFG,
         in_dims=model.action_space.get_action_space_dims(),
-        out_dim=1024,
+        out_dim=expert_text_config.hidden_size,
     ).to(device=device, dtype=dtype)
 
-    new_out_proj = torch.nn.Linear(1024, model.action_space.get_action_space_dims()[-1]).to(
+    new_out_proj = torch.nn.Linear(expert_text_config.hidden_size, model.action_space.get_action_space_dims()[-1]).to(
         device=device, dtype=dtype
     )
 

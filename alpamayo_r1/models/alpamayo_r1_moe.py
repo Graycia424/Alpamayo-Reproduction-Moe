@@ -102,21 +102,27 @@ class AlpamayoR1MoE(ReasoningVLA):
     def _extract_hidden_ranges(
         self, hidden_states: torch.Tensor, token_ids: torch.Tensor, start_id: int, end_id: int
     ) -> torch.Tensor:
-        """Extract hidden states between start_id and end_id tokens, mean-pooled per sample."""
-        B, L, D = hidden_states.shape
-        pooled = torch.zeros(B, D, device=hidden_states.device, dtype=hidden_states.dtype)
-        for i in range(B):
-            starts = (token_ids[i] == start_id).nonzero(as_tuple=True)[0]
-            ends = (token_ids[i] == end_id).nonzero(as_tuple=True)[0]
-            if len(starts) > 0 and len(ends) > 0:
-                s, e = starts[0].item() + 1, ends[0].item()
-                if e > s:
-                    pooled[i] = hidden_states[i, s:e].mean(dim=0)
-        return pooled.unsqueeze(1)  # [B, 1, D] to keep interface consistent
+        """Pool the first complete token span whose hidden states are available."""
+        batch_size, length, width = hidden_states.shape
+        pooled = hidden_states.new_zeros((batch_size, 1, width))
+        for i, ids in enumerate(token_ids):
+            starts = (ids == start_id).nonzero(as_tuple=True)[0]
+            if len(starts) == 0:
+                continue
+            start = starts[0].item() + 1
+            ends = (ids[start:] == end_id).nonzero(as_tuple=True)[0]
+            if len(ends):
+                stop = min(start + ends[0].item(), length)
+                if stop > start:
+                    pooled[i, 0] = hidden_states[i, start:stop].mean(dim=0)
+        return pooled
 
-    # ------------------------------------------------------------------
-    # Inference
-    # ------------------------------------------------------------------
+    def _pool_image_hidden(self, hidden_states, token_ids):
+        image_mask = (token_ids == self.vlm.config.image_token_id).unsqueeze(-1)
+        count = image_mask.sum(dim=1, keepdim=True).clamp_min(1)
+        return (hidden_states * image_mask).sum(dim=1, keepdim=True) / count
+
+    @torch.no_grad()
     def sample_trajectories_from_data_with_vlm_rollout(
         self,
         data: dict[str, Any],
@@ -127,169 +133,144 @@ class AlpamayoR1MoE(ReasoningVLA):
         num_traj_sets: int = 1,
         diffusion_kwargs: dict[str, Any] | None = None,
         *args: Any,
+        use_coc_for_routing: bool = True,
+        use_coc_for_decoding: bool = True,
+        routing_checkpoint: str | None = None,
         **kwargs: Any,
     ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, dict]:
-        n_samples_total = num_traj_samples * num_traj_sets
-        ego_history_xyz = data["ego_history_xyz"]
-        ego_history_rot = data["ego_history_rot"]
-        B = ego_history_xyz.shape[0]
-        tokenized_data = data["tokenized_data"]
-        input_ids = tokenized_data.pop("input_ids")
-        traj_data_vlm = {
-            "ego_history_xyz": ego_history_xyz,
-            "ego_history_rot": ego_history_rot,
-        }
-        input_ids = self.fuse_traj_tokens(input_ids, traj_data_vlm)
+        """Choose one expert per input and control CoC routing and decoding separately."""
+        num_samples = num_traj_samples * num_traj_sets
+        history_xyz = data["ego_history_xyz"]
+        history_rot = data["ego_history_rot"]
+        batch_size = history_xyz.shape[0]
+        tokenized_data = dict(data["tokenized_data"])
+        input_ids = self.fuse_traj_tokens(tokenized_data.pop("input_ids"), {
+            "ego_history_xyz": history_xyz, "ego_history_rot": history_rot,
+        })
         device = input_ids.device
+        input_len = input_ids.size(1)
+        input_mask = tokenized_data.get("attention_mask", torch.ones_like(input_ids)).bool()
+        eos_id = self.tokenizer.convert_tokens_to_ids(to_special_token("traj_future_start"))
+        generate_coc = use_coc_for_routing or use_coc_for_decoding
 
-        # 1) VLM autoregressive generation with hidden states
-        max_generation_length = kwargs.get("max_generation_length", self.config.tokens_per_future_traj)
-        gen_cfg = self.vlm.generation_config
-        gen_cfg.top_p = top_p
-        gen_cfg.temperature = temperature
-        gen_cfg.do_sample = True
-        gen_cfg.num_return_sequences = num_traj_samples
-        gen_cfg.max_new_tokens = max_generation_length
-        gen_cfg.output_logits = True
-        gen_cfg.output_hidden_states = True
-        gen_cfg.return_dict_in_generate = True
-        gen_cfg.top_k = top_k
-        gen_cfg.pad_token_id = self.tokenizer.pad_token_id
+        if not use_coc_for_routing and routing_checkpoint != "image-only":
+            raise ValueError("Image-only routing requires an image-only router checkpoint")
 
-        eos_token_id = self.tokenizer.convert_tokens_to_ids(to_special_token("traj_future_start"))
-        stopping_criteria = StoppingCriteriaList([StopAfterEOS(eos_token_id=eos_token_id)])
-        logits_processor = LogitsProcessorList([
-            ExpertLogitsProcessor(
-                traj_token_offset=self.config.traj_token_start_idx,
-                traj_vocab_size=self.config.traj_vocab_size,
+        if generate_coc:
+            gen_cfg = copy.deepcopy(self.vlm.generation_config)
+            gen_cfg.top_p = top_p
+            gen_cfg.temperature = temperature
+            gen_cfg.do_sample = True
+            gen_cfg.num_return_sequences = 1  # All trajectory candidates share one CoC and route.
+            gen_cfg.max_new_tokens = kwargs.get("max_generation_length", self.config.tokens_per_future_traj)
+            gen_cfg.output_hidden_states = True
+            gen_cfg.return_dict_in_generate = True
+            gen_cfg.top_k = top_k
+            gen_cfg.pad_token_id = self.tokenizer.pad_token_id
+            output = self.vlm.generate(
+                input_ids=input_ids, generation_config=gen_cfg,
+                stopping_criteria=StoppingCriteriaList([StopAfterEOS(eos_token_id=eos_id)]),
+                logits_processor=LogitsProcessorList([ExpertLogitsProcessor(
+                    traj_token_offset=self.config.traj_token_start_idx,
+                    traj_vocab_size=self.config.traj_vocab_size,
+                )]),
+                **tokenized_data,
             )
-        ])
-        vlm_outputs = self.vlm.generate(
-            input_ids=input_ids,
-            generation_config=gen_cfg,
-            stopping_criteria=stopping_criteria,
-            logits_processor=logits_processor,
-            **tokenized_data,
-        )
-        vlm_outputs.rope_deltas = self.vlm.model.rope_deltas
+            sequence_ids = replace_padding_after_eos(
+                token_ids=output.sequences, eos_token_id=eos_id, pad_token_id=self.tokenizer.pad_token_id,
+            )
+            prefill_hidden = output.hidden_states[0][-1]
+            if use_coc_for_routing:
+                # The first hidden-state chunk spans the prompt. Later chunks
+                # encode generated tokens, up to but excluding the final token.
+                combined = torch.cat([step[-1] for step in output.hidden_states], dim=1)
+                cot_hidden = self._extract_hidden_ranges(
+                    combined, sequence_ids, self.special_token_ids["cot_start"],
+                    self.special_token_ids["cot_end"],
+                )
+        else:
+            output = self.vlm(
+                input_ids=input_ids, use_cache=True, output_hidden_states=True, **tokenized_data,
+            )
+            sequence_ids = input_ids
+            prefill_hidden = output.hidden_states[-1]
 
-        vlm_outputs.sequences = replace_padding_after_eos(
-            token_ids=vlm_outputs.sequences,
-            eos_token_id=eos_token_id,
-            pad_token_id=self.tokenizer.pad_token_id,
-        )
-        prompt_cache = vlm_outputs.past_key_values
-        prefill_seq_len = prompt_cache.get_seq_length()
+        image_hidden = self._pool_image_hidden(prefill_hidden, input_ids)
+        if not use_coc_for_routing:
+            cot_hidden = torch.zeros_like(image_hidden)
+        _, expert_idx = self.router(cot_hidden, image_hidden)
 
-        b_star = vlm_outputs.sequences.shape[0]
+        context = output.past_key_values
+        if not use_coc_for_decoding:
+            context.crop(input_len)
+        context_len = context.get_seq_length()
+        if use_coc_for_decoding:
+            eos_is_present = sequence_ids == eos_id
+            ends = eos_is_present.int().argmax(dim=1) + 1
+            offsets = torch.where(eos_is_present.any(dim=1), ends, context_len).clamp(max=context_len)
+        else:
+            offsets = torch.full((batch_size,), context_len, device=device, dtype=torch.long)
 
-        # 2) Extract hidden states for router
-        # Collect last-layer hidden states from decoder steps
-        # hidden_states is a tuple of (num_steps, ) each (num_layers, [B, 1, D])
-        last_layer_hs = []
-        for step_hs in vlm_outputs.hidden_states:
-            last_layer_hs.append(step_hs[-1])  # last layer, [B, seq_chunk, D]
-        all_hidden = torch.cat(last_layer_hs, dim=1)  # [b_star, L_generated, D]
+        rope_deltas = self.vlm.model.rope_deltas
+        position_offset = offsets if rope_deltas is None else offsets + rope_deltas.reshape(-1)
+        action_dims = self.action_space.get_action_space_dims()
+        num_tokens = action_dims[0]
+        positions = torch.arange(num_tokens, device=device)
+        positions = positions[None, None, :] + position_offset[None, :, None]
+        positions = positions.expand(3, -1, -1)
+        context_mask = torch.arange(context_len, device=device)[None, :] < offsets[:, None]
+        context_mask[:, :input_len] &= input_mask
 
-        # Build full sequence token ids for locating CoT / image ranges
-        seq_ids = vlm_outputs.sequences  # [b_star, L_total]
-
-        cot_start_id = self.special_token_ids.get("cot_start")
-        cot_end_id = self.special_token_ids.get("cot_end")
-        img_start_id = self.special_token_ids.get("image_start")
-        img_end_id = self.special_token_ids.get("image_end")
-
-        # For generated hidden states, offset = input_ids length
-        input_len = input_ids.shape[1]
-        # CoT tokens are in the generated part; image tokens are in the prefill part.
-        # We use the generated hidden states for CoT, and approximate image features
-        # from the first few hidden states (prefill portion captured in first step).
-        gen_token_ids = seq_ids[:, input_len:]  # generated token ids
-
-        # CoT hidden: from generated hidden states
-        cot_hidden = self._extract_hidden_ranges(all_hidden, gen_token_ids, cot_start_id, cot_end_id)
-
-        # Image hidden: use prefill hidden states (first step contains prefill)
-        prefill_hs = vlm_outputs.hidden_states[0][-1]  # [b_star, prefill_len, D]
-        prefill_ids = seq_ids[:, :input_len]
-        img_hidden = self._extract_hidden_ranges(prefill_hs, prefill_ids, img_start_id, img_end_id)
-
-        # Router decision
-        gate_logits, expert_idx = self.router(cot_hidden, img_hidden)
-        # For multi-sample: all samples from same input use same expert
-        # expert_idx shape: [b_star] where b_star = B * num_traj_samples
-
-        # 3) Build step_fn per expert and run diffusion
-        traj_future_start_mask = vlm_outputs.sequences == eos_token_id
-        has_traj_future_start = traj_future_start_mask.any(dim=1)
-        traj_future_start_positions = traj_future_start_mask.int().argmax(dim=1)
-        last_token_positions = torch.full((b_star,), vlm_outputs.sequences.shape[1] - 1, device=device)
-        valid_token_pos_id = torch.where(has_traj_future_start, traj_future_start_positions, last_token_positions)
-        offset = valid_token_pos_id + 1
-
-        n_diffusion_tokens = self.action_space.get_action_space_dims()[0]
-        position_ids = torch.arange(n_diffusion_tokens, device=device)
-        position_ids = einops.repeat(position_ids, "l -> 3 b l", b=b_star).clone()
-        delta = vlm_outputs.rope_deltas + offset[:, None]
-        position_ids += delta.to(position_ids.device)
-
-        attention_mask = torch.zeros(
-            (b_star, 1, n_diffusion_tokens, prefill_seq_len + n_diffusion_tokens),
-            dtype=torch.float32, device=device,
-        )
-        for i in range(b_star):
-            attention_mask[i, :, :, offset[i]:-n_diffusion_tokens] = torch.finfo(attention_mask.dtype).min
-
-        forward_kwargs = {}
-        if self.config.expert_non_causal_attention:
-            forward_kwargs["is_causal"] = False
+        selected_batches = {}
+        for eid in range(self.config.num_experts):
+            examples = (expert_idx == eid).nonzero(as_tuple=True)[0]
+            if len(examples) == 0:
+                continue
+            trajectory_rows = (examples[:, None] * num_samples + torch.arange(num_samples, device=device)).flatten()
+            repeated_examples = examples.repeat_interleave(num_samples)
+            cache = DynamicCache()
+            for layer_idx, layer in enumerate(context.layers[:len(self.experts[eid].layers)]):
+                cache.update(layer.keys[repeated_examples], layer.values[repeated_examples], layer_idx)
+            mask = torch.zeros((len(trajectory_rows), 1, num_tokens, context_len + num_tokens), device=device)
+            mask[..., :context_len].masked_fill_(
+                ~context_mask[repeated_examples, None, None, :], torch.finfo(mask.dtype).min,
+            )
+            selected_batches[eid] = trajectory_rows, cache, positions[:, repeated_examples], mask
+        del context, output
+        forward_kwargs = {"is_causal": False} if self.config.expert_non_causal_attention else {}
 
         def step_fn(x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-            b = x.shape[0]
-            pred = torch.zeros_like(x)
-            for eid in range(self.config.num_experts):
-                mask = expert_idx == eid
-                if not mask.any():
-                    continue
-                idx = mask.nonzero(as_tuple=True)[0]
-                x_e = x[idx]
-                t_e = t.expand(b, *([1] * (x.dim() - 1)))[idx]
-                embeds = self.action_in_projs[eid](x_e, t_e)
-                if embeds.dim() == 2:
-                    embeds = embeds.view(idx.shape[0], n_diffusion_tokens, -1)
+            prediction = torch.empty_like(x)
+            for eid, (rows, cache, position_ids, mask) in selected_batches.items():
+                embeds = self.action_in_projs[eid](x[rows], t[rows])
+                if embeds.ndim == 2:
+                    embeds = embeds.reshape(len(rows), num_tokens, -1)
                 out = self.experts[eid](
-                    inputs_embeds=embeds,
-                    position_ids=position_ids[:, idx],
-                    past_key_values=prompt_cache,
-                    attention_mask=attention_mask[idx],
-                    use_cache=True,
-                    **forward_kwargs,
+                    inputs_embeds=embeds, position_ids=position_ids, past_key_values=cache,
+                    attention_mask=mask, use_cache=True, **forward_kwargs,
                 )
-                prompt_cache.crop(prefill_seq_len)
-                h = out.last_hidden_state[:, -n_diffusion_tokens:]
-                pred[idx] = self.action_out_projs[eid](h).view(-1, *self.action_space.get_action_space_dims())
-            return pred
+                cache.crop(context_len)
+                prediction[rows] = self.action_out_projs[eid](
+                    out.last_hidden_state[:, -num_tokens:]
+                ).reshape(-1, *action_dims).to(prediction.dtype)
+            return prediction
 
-        total_batch = B * n_samples_total
-        if diffusion_kwargs is None:
-            diffusion_kwargs = {}
         sampled_action = self.diffusion.sample(
-            batch_size=total_batch, step_fn=step_fn, device=device,
-            return_all_steps=False, **diffusion_kwargs,
+            batch_size=batch_size * num_samples, step_fn=step_fn, device=device,
+            **(diffusion_kwargs or {}),
         )
-
-        hist_xyz_rep = einops.repeat(ego_history_xyz[:, -1], "b ... -> (b n) ...", n=n_samples_total)
-        hist_rot_rep = einops.repeat(ego_history_rot[:, -1], "b ... -> (b n) ...", n=n_samples_total)
-        pred_xyz, pred_rot = self.action_space.action_to_traj(sampled_action, hist_xyz_rep, hist_rot_rep)
-
-        pred_xyz = einops.rearrange(pred_xyz, "(b ns nj) ... -> b ns nj ...", ns=num_traj_sets, nj=num_traj_samples)
-        pred_rot = einops.rearrange(pred_rot, "(b ns nj) ... -> b ns nj ...", ns=num_traj_sets, nj=num_traj_samples)
+        pred_xyz, pred_rot = self.action_space.action_to_traj(
+            sampled_action, history_xyz[:, -1].repeat_interleave(num_samples, dim=0),
+            history_rot[:, -1].repeat_interleave(num_samples, dim=0),
+        )
+        shape = (batch_size, num_traj_sets, num_traj_samples)
+        pred_xyz = pred_xyz.reshape(*shape, *pred_xyz.shape[1:])
+        pred_rot = pred_rot.reshape(*shape, *pred_rot.shape[1:])
 
         if kwargs.get("return_extra", False):
-            extra = extract_text_tokens(self.tokenizer, vlm_outputs.sequences)
-            for k in extra:
-                extra[k] = np.array(extra[k]).reshape([input_ids.shape[0], num_traj_sets, num_traj_samples])
-            extra["expert_idx"] = expert_idx.cpu().numpy()
+            text = extract_text_tokens(self.tokenizer, sequence_ids) if generate_coc else {"cot": [""] * batch_size}
+            extra = {name: np.repeat(values, num_samples).reshape(shape) for name, values in text.items()}
+            extra["expert_idx"] = expert_idx.repeat_interleave(num_samples).cpu().numpy()
             return pred_xyz, pred_rot, extra
         return pred_xyz, pred_rot
 
@@ -335,11 +316,8 @@ class AlpamayoR1MoE(ReasoningVLA):
         # Extract CoT and image hidden states
         cot_start_id = self.special_token_ids.get("cot_start")
         cot_end_id = self.special_token_ids.get("cot_end")
-        img_start_id = self.special_token_ids.get("image_start")
-        img_end_id = self.special_token_ids.get("image_end")
-
         cot_hidden = self._extract_hidden_ranges(last_hidden, input_ids, cot_start_id, cot_end_id)
-        img_hidden = self._extract_hidden_ranges(last_hidden, input_ids, img_start_id, img_end_id)
+        img_hidden = self._pool_image_hidden(last_hidden, input_ids)
 
         # Router
         gate_logits, expert_idx = self.router(cot_hidden, img_hidden)

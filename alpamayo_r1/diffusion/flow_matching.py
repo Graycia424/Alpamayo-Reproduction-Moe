@@ -56,6 +56,7 @@ class FlowMatching(BaseDiffusion):
         inference_step: int | None = None,
         int_method: Literal["euler"] | None = None,
         *args,
+        initial_noise: torch.Tensor | None = None,
         **kwargs,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """Sample data from the model.
@@ -67,6 +68,7 @@ class FlowMatching(BaseDiffusion):
             return_all_steps: Whether to return all steps.
             inference_step: The number of inference steps. (override self.num_inference_steps)
             int_method: The integration method used in inference. (override self.int_method)
+            initial_noise: Optional shared starting state with shape [B, *x_dims].
 
         Returns:
             torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
@@ -82,6 +84,7 @@ class FlowMatching(BaseDiffusion):
                 device=device,
                 return_all_steps=return_all_steps,
                 inference_step=inference_step,
+                initial_noise=initial_noise,
             )
         else:
             raise ValueError(f"Invalid integration method: {int_method}")
@@ -93,6 +96,7 @@ class FlowMatching(BaseDiffusion):
         device: torch.device = torch.device("cpu"),
         return_all_steps: bool = False,
         inference_step: int | None = None,
+        initial_noise: torch.Tensor | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """Euler integration for flow matching.
 
@@ -102,13 +106,20 @@ class FlowMatching(BaseDiffusion):
             device: The device to use.
             return_all_steps: Whether to return all steps.
             inference_step: The inference step.
+            initial_noise: Optional initial state.
 
         Returns:
             torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
                 The final sampled tensor [B, *x_dims] if return_all_steps is False,
                 otherwise a tuple of all sampled tensors [B, T, *x_dims] and the time steps [T].
         """
-        x = torch.randn(batch_size, *self.x_dims, device=device)
+        shape = (batch_size, *self.x_dims)
+        if initial_noise is None:
+            x = torch.randn(shape, device=device)
+        else:
+            if initial_noise.shape != shape:
+                raise ValueError(f"Expected initial_noise shape {shape}, got {tuple(initial_noise.shape)}")
+            x = initial_noise.to(device=device).clone()
         time_steps = torch.linspace(0.0, 1.0, inference_step + 1, device=device)
         n_dim = len(self.x_dims)
         if return_all_steps:

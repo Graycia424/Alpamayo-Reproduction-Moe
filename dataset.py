@@ -13,6 +13,7 @@
   2. 被 `inference.py` 和 `inference_evaluation.py` 调用：在端到端推理和评估时，必须先实例化本文件中的 `PhysicalAIAVDatasetInterface` 作为全家桶数据入口。
 """
 import dataclasses
+from functools import cached_property
 import json
 import io
 import logging
@@ -27,6 +28,15 @@ import egomotion, video
 
 
 logger = logging.getLogger(__name__)
+DEFAULT_DATA_ROOT = pathlib.Path(os.environ.get("PHYSICAL_AI_AV_ROOT", "/path/to/data/PhysicalAI-Autonomous-Vehicles"))
+
+
+def resolve_clip_index(data_root=None, clip_index=None):
+    if clip_index is not None:
+        return pathlib.Path(clip_index)
+    if data_root is None and pathlib.Path("clip_index.parquet").is_file():
+        return pathlib.Path("clip_index.parquet")
+    return pathlib.Path(data_root or DEFAULT_DATA_ROOT) / "metadata" / "clip_index.parquet"
 
 
 class PhysicalAIAVDatasetInterface():
@@ -53,6 +63,8 @@ class PhysicalAIAVDatasetInterface():
         cache_dir: str | pathlib.Path | None = None,
         local_dir: str | pathlib.Path | None = None,
         confirm_download_threshold_gb: float = 10.0,
+        data_root: str | pathlib.Path | None = None,
+        clip_index_path: str | pathlib.Path | None = None,
     ) -> None:
         super().__init__(
             # repo_id="nvidia/PhysicalAI-Autonomous-Vehicles",
@@ -63,18 +75,25 @@ class PhysicalAIAVDatasetInterface():
             # local_dir=local_dir,
             # confirm_download_threshold_gb=confirm_download_threshold_gb,
         )
-        features_df = pd.read_csv("features.csv", index_col="feature")
+        self.data_root = pathlib.Path(data_root or local_dir or DEFAULT_DATA_ROOT)
+        self.clip_index_path = resolve_clip_index(data_root or local_dir, clip_index_path)
+        features_df = pd.read_csv(pathlib.Path(__file__).with_name("features.csv"), index_col="feature")
         features_df["clip_files_in_zip"] = features_df["clip_files_in_zip"].map(
             json.loads, na_action="ignore"
         )
         self.features = Features(features_df)
 
-        # 读取每个视频剪辑对应的文件块(Chunk)索引
-        self.clip_index = pd.read_parquet("clip_index.parquet")
-        # 读取每个剪辑拥有的传感器硬件配置信息
-        self.sensor_presence = pd.read_parquet("/data/PhysicalAI-Autonomous-Vehicles/metadata/sensor_presence.parquet")
-        # 将片段传感器分布按照存储块(chunk)聚集，方便下载
-        self.chunk_sensor_presence = (
+    @cached_property
+    def clip_index(self):
+        return pd.read_parquet(self.clip_index_path)
+
+    @cached_property
+    def sensor_presence(self):
+        return pd.read_parquet(self.data_root / "metadata" / "sensor_presence.parquet")
+
+    @cached_property
+    def chunk_sensor_presence(self):
+        return (
             pd.concat(
                 [self.clip_index[["chunk"]], self.sensor_presence.select_dtypes(include=bool)],
                 axis=1,
@@ -104,7 +123,7 @@ class PhysicalAIAVDatasetInterface():
             allowed_camera_features (list): 允许加载的相机特征名列表（如只加载1/2/4摄像头）。
         """
         # 数据集在本地存放的基准路径
-        base_url = "/path/to/data/PhysicalAI-Autonomous-Vehicles"
+        base_url = self.data_root
 
         # 如果类型是自身运动(自车底盘运动学特征)
         if types == "egomotion":

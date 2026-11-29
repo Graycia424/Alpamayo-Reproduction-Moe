@@ -57,26 +57,25 @@ LIGHT_ACTION_IN_PROJ_CFG = {
 class AlpamayoTrainDataset(Dataset):
     def __init__(
         self,
-        clip_ids: list[str],
+        clip_ids: list[str] | None = None,
         t0_offsets_us: list[int] | None = None,
         num_history_steps: int = 16,
         num_future_steps: int = 64,
         time_step: float = 0.1,
         num_frames: int = 4,
+        *,
+        samples: list[tuple[str, int]] | None = None,
+        data_root: str | Path | None = None,
     ):
-        self.avdi = PhysicalAIAVDatasetInterface()
+        self.avdi = PhysicalAIAVDatasetInterface(data_root=data_root)
         self.num_history_steps = num_history_steps
         self.num_future_steps = num_future_steps
         self.time_step = time_step
         self.num_frames = num_frames
-        self.samples: list[tuple[str, int]] = []
-        for cid in clip_ids:
-            if t0_offsets_us is not None:
-                for t0 in t0_offsets_us:
-                    self.samples.append((cid, t0))
-            else:
-                for t0 in range(2_000_000, 12_000_000, 1_000_000):
-                    self.samples.append((cid, t0))
+        if samples is None:
+            offsets = range(2_000_000, 12_000_000, 1_000_000) if t0_offsets_us is None else t0_offsets_us
+            samples = [(clip_id, t0_us) for clip_id in (clip_ids or []) for t0_us in offsets]
+        self.samples = list(samples)
         self.camera_features = [
             self.avdi.features.CAMERA.CAMERA_CROSS_LEFT_120FOV,
             self.avdi.features.CAMERA.CAMERA_FRONT_WIDE_120FOV,
@@ -165,10 +164,10 @@ def build_model_with_light_expert(model_dir: str, device: str, dtype: torch.dtyp
     new_in_proj = hyu.instantiate(
         LIGHT_ACTION_IN_PROJ_CFG,
         in_dims=model.action_space.get_action_space_dims(),
-        out_dim=1024,
+        out_dim=expert_text_config.hidden_size,
     ).to(device=device, dtype=dtype)
 
-    new_out_proj = torch.nn.Linear(1024, model.action_space.get_action_space_dims()[-1]).to(
+    new_out_proj = torch.nn.Linear(expert_text_config.hidden_size, model.action_space.get_action_space_dims()[-1]).to(
         device=device, dtype=dtype
     )
 

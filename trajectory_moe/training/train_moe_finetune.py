@@ -23,16 +23,16 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
-from transformers import AutoModel
+from transformers import AutoModel, DynamicCache
 
-from train_decoder_expert import (
+from trajectory_moe.training.train_decoder_expert import (
     AlpamayoTrainDataset,
     build_model_with_light_expert,
     collate_fn,
     LIGHT_EXPERT_CFG,
     LIGHT_ACTION_IN_PROJ_CFG,
 )
-from train_router import ExpertRouter, RouterTrainDataset, router_collate_fn, get_vlm_last_hidden
+from trajectory_moe.training.train_router import ExpertRouter, RouterTrainDataset, router_collate_fn, get_vlm_last_hidden
 from alpamayo_r1 import helper
 from alpamayo_r1.models.alpamayo_r1 import AlpamayoR1
 
@@ -93,43 +93,47 @@ def build_moe_model(model_dir: str, expert_paths: list[str], router_path: str,
     return base_model, experts, in_projs, out_projs, router
 
 
-def compute_expert_fm_loss(model, expert, in_proj, out_proj, gt_actions, prefill_cache,
-                           n_diffusion_tokens, device, dtype):
-    """Compute flow-matching loss for a single expert."""
-    B = gt_actions.shape[0]
-    t = torch.rand(B, device=device, dtype=dtype)
+def flow_matching_inputs(gt_actions):
+    """Use one interpolation time and noise sample per segment across experts."""
+    t = torch.rand(gt_actions.shape[0], device=gt_actions.device, dtype=gt_actions.dtype)
+    t = t.reshape(-1, *([1] * (gt_actions.ndim - 1)))
     noise = torch.randn_like(gt_actions)
-    t_bc = t[:, None, None]
-    x_t = (1 - t_bc) * noise + t_bc * gt_actions
-    target = gt_actions - noise
+    return (1 - t) * noise + t * gt_actions, t, gt_actions - noise
 
-    prefill_seq_len = prefill_cache.get_seq_length()
-    position_ids = torch.arange(n_diffusion_tokens, device=device)
-    position_ids = position_ids[None, None, :].expand(3, B, -1).clone() + prefill_seq_len
 
-    attention_mask = torch.zeros(
-        (B, 1, n_diffusion_tokens, prefill_seq_len + n_diffusion_tokens),
-        dtype=dtype, device=device,
-    )
+def route_weighted_fm_loss(expert_losses, weights):
+    """Apply each segment's router weights before averaging over the batch."""
+    return (torch.stack(expert_losses, dim=1) * weights).sum(dim=1).mean()
 
-    forward_kwargs = {}
-    if model.config.expert_non_causal_attention:
-        forward_kwargs["is_causal"] = False
 
-    embeds = in_proj(x_t, t_bc)
-    if embeds.dim() == 2:
-        embeds = embeds.view(B, n_diffusion_tokens, -1)
+def compute_expert_fm_loss(model, expert, in_proj, out_proj, noisy, t, target, prefill_cache,
+                           prefill_mask, rope_deltas):
+    """Return one flow-matching loss per segment for this expert."""
+    batch_size, num_tokens = noisy.shape[:2]
+    seq_len = prefill_cache.get_seq_length()
+    backbone = getattr(expert, "module", expert)
+    cache = DynamicCache()
+    for layer_idx, layer in enumerate(prefill_cache.layers[:len(backbone.layers)]):
+        cache.update(layer.keys, layer.values, layer_idx)
 
+    position_ids = torch.arange(num_tokens, device=noisy.device).view(1, 1, -1)
+    position_ids = position_ids.expand(3, batch_size, -1) + seq_len
+    if rope_deltas is not None:
+        position_ids = position_ids + rope_deltas.reshape(1, batch_size, 1)
+    attention_mask = noisy.new_zeros((batch_size, 1, num_tokens, seq_len + num_tokens))
+    attention_mask[..., :seq_len].masked_fill_(~prefill_mask[:, None, None, :].bool(),
+                                                torch.finfo(attention_mask.dtype).min)
+
+    embeds = in_proj(noisy, t)
+    if embeds.ndim == 2:
+        embeds = embeds.reshape(batch_size, num_tokens, -1)
+    forward_kwargs = {"is_causal": False} if model.config.expert_non_causal_attention else {}
     expert_out = expert(
-        inputs_embeds=embeds, position_ids=position_ids,
-        past_key_values=prefill_cache, attention_mask=attention_mask,
-        use_cache=True, **forward_kwargs,
+        inputs_embeds=embeds, position_ids=position_ids, past_key_values=cache,
+        attention_mask=attention_mask, use_cache=True, **forward_kwargs,
     )
-    prefill_cache.crop(prefill_seq_len)
-
-    last_hidden = expert_out.last_hidden_state[:, -n_diffusion_tokens:]
-    pred = out_proj(last_hidden).view(B, *model.action_space.get_action_space_dims())
-    return F.mse_loss(pred, target)
+    pred = out_proj(expert_out.last_hidden_state[:, -num_tokens:]).reshape_as(target)
+    return F.mse_loss(pred, target, reduction="none").flatten(1).mean(dim=1)
 
 
 def train(args):
@@ -158,7 +162,9 @@ def train(args):
     chunk_mask = (clip_index["chunk"] >= args.chunk_start) & (clip_index["chunk"] <= args.chunk_end)
     clip_ids = clip_index[chunk_mask].index.tolist()
 
-    dataset = RouterTrainDataset(cluster_labels_path=args.cluster_labels, clip_ids=clip_ids)
+    dataset = RouterTrainDataset(cluster_labels_path=args.cluster_labels, clip_ids=clip_ids, data_root=args.data_root)
+    if not len(dataset):
+        raise ValueError("No training segments with cluster labels in the selected chunks")
     dataloader = DataLoader(
         dataset, batch_size=args.batch_size, shuffle=True,
         num_workers=args.num_workers, collate_fn=router_collate_fn,
@@ -235,15 +241,15 @@ def train(args):
 
                 # Trajectory loss: Gumbel-Softmax weighted sum of per-expert FM losses
                 weights = F.gumbel_softmax(logits, tau=args.gumbel_tau, hard=False)
-                n_diff = base_model.action_space.get_action_space_dims()[0]
-
-                loss_traj = torch.tensor(0.0, device=device, dtype=dtype)
-                for eid in range(args.num_experts):
-                    expert_loss = compute_expert_fm_loss(
-                        base_model, experts[eid], in_projs[eid], out_projs[eid],
-                        gt_actions, prefill_cache, n_diff, device, dtype,
+                noisy, t, target = flow_matching_inputs(gt_actions)
+                expert_losses = [
+                    compute_expert_fm_loss(
+                        base_model, expert, in_proj, out_proj, noisy, t, target, prefill_cache,
+                        attention_mask, vlm_out.rope_deltas,
                     )
-                    loss_traj = loss_traj + weights[:, eid].mean() * expert_loss
+                    for expert, in_proj, out_proj in zip(experts, in_projs, out_projs, strict=True)
+                ]
+                loss_traj = route_weighted_fm_loss(expert_losses, weights)
 
                 loss = loss_routing + args.alpha * loss_traj
 
@@ -287,6 +293,7 @@ def main():
     parser.add_argument("--gumbel-tau", type=float, default=1.0, help="Gumbel-Softmax temperature")
     parser.add_argument("--base-model-dir", type=str, default="/path/to/models/Alpamayo-R1-10B")
     parser.add_argument("--output-dir", type=str, default="./moe_checkpoints")
+    parser.add_argument("--data-root", type=Path)
     parser.add_argument("--clip-index", type=str,
                         default="/path/to/data/PhysicalAI-Autonomous-Vehicles/clip_index.parquet")
     parser.add_argument("--chunk-start", type=int, default=0)
