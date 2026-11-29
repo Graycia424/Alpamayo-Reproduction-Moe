@@ -29,6 +29,7 @@ from trajectory_moe.training.train_decoder_expert import (
     AlpamayoTrainDataset,
     build_model_with_light_expert,
     collate_fn,
+    expert_attention_inputs,
     LIGHT_EXPERT_CFG,
     LIGHT_ACTION_IN_PROJ_CFG,
 )
@@ -110,19 +111,14 @@ def compute_expert_fm_loss(model, expert, in_proj, out_proj, noisy, t, target, p
                            prefill_mask, rope_deltas):
     """Return one flow-matching loss per segment for this expert."""
     batch_size, num_tokens = noisy.shape[:2]
-    seq_len = prefill_cache.get_seq_length()
     backbone = getattr(expert, "module", expert)
     cache = DynamicCache()
     for layer_idx, layer in enumerate(prefill_cache.layers[:len(backbone.layers)]):
         cache.update(layer.keys, layer.values, layer_idx)
 
-    position_ids = torch.arange(num_tokens, device=noisy.device).view(1, 1, -1)
-    position_ids = position_ids.expand(3, batch_size, -1) + seq_len
-    if rope_deltas is not None:
-        position_ids = position_ids + rope_deltas.reshape(1, batch_size, 1)
-    attention_mask = noisy.new_zeros((batch_size, 1, num_tokens, seq_len + num_tokens))
-    attention_mask[..., :seq_len].masked_fill_(~prefill_mask[:, None, None, :].bool(),
-                                                torch.finfo(attention_mask.dtype).min)
+    position_ids, attention_mask = expert_attention_inputs(
+        prefill_mask, rope_deltas, num_tokens, noisy.dtype,
+    )
 
     embeds = in_proj(noisy, t)
     if embeds.ndim == 2:

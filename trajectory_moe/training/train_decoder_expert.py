@@ -286,7 +286,8 @@ def train(args):
 
                 n_diffusion_tokens = model.action_space.get_action_space_dims()[0]
                 loss = _compute_fm_loss(
-                    model, gt_actions, prefill_cache, n_diffusion_tokens, device, dtype
+                    model, gt_actions, prefill_cache, n_diffusion_tokens, device, dtype,
+                    prefill_mask=attention_mask, rope_deltas=vlm_out.rope_deltas,
                 )
 
             optimizer.zero_grad()
@@ -311,6 +312,21 @@ def train(args):
     logger.info("Training complete. Final model saved to %s", final_path)
 
 
+def expert_attention_inputs(prefill_mask, rope_deltas, num_tokens, dtype):
+    """Continue the VLM's per-sample positions and mask padded prefix keys."""
+    batch_size, prefix_length = prefill_mask.shape
+    positions = torch.arange(num_tokens, device=prefill_mask.device).view(1, 1, -1)
+    positions = positions.expand(3, batch_size, -1) + prefix_length
+    if rope_deltas is not None:
+        positions = positions + rope_deltas.reshape(1, batch_size, 1)
+
+    mask = torch.zeros((batch_size, 1, num_tokens, prefix_length + num_tokens),
+                       device=prefill_mask.device, dtype=dtype)
+    mask[..., :prefix_length].masked_fill_(~prefill_mask[:, None, None, :].bool(),
+                                           torch.finfo(dtype).min)
+    return positions, mask
+
+
 def _compute_fm_loss(
     model: AlpamayoR1,
     gt_actions: torch.Tensor,
@@ -318,6 +334,9 @@ def _compute_fm_loss(
     n_diffusion_tokens: int,
     device: str,
     dtype: torch.dtype,
+    *,
+    prefill_mask=None,
+    rope_deltas=None,
 ) -> torch.Tensor:
     """Compute flow-matching loss using prefill KV cache (before CoC)."""
     B = gt_actions.shape[0]
@@ -329,14 +348,10 @@ def _compute_fm_loss(
     target = gt_actions - noise
 
     prefill_seq_len = prefill_cache.get_seq_length()
-    position_ids = torch.arange(n_diffusion_tokens, device=device)
-    position_ids = position_ids[None, None, :].expand(3, B, -1).clone()
-    position_ids = position_ids + prefill_seq_len
-
-    attention_mask = torch.zeros(
-        (B, 1, n_diffusion_tokens, prefill_seq_len + n_diffusion_tokens),
-        dtype=dtype,
-        device=device,
+    if prefill_mask is None:
+        prefill_mask = torch.ones((B, prefill_seq_len), device=device, dtype=torch.bool)
+    position_ids, attention_mask = expert_attention_inputs(
+        prefill_mask, rope_deltas, n_diffusion_tokens, dtype,
     )
 
     forward_kwargs = {}

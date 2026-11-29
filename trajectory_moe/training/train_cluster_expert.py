@@ -136,7 +136,10 @@ def train(args):
                     )
                 prefill_cache = vlm_out.past_key_values
                 n_diffusion_tokens = model.action_space.get_action_space_dims()[0]
-                loss = _compute_fm_loss(model, gt_actions, prefill_cache, n_diffusion_tokens, device, dtype)
+                loss = _compute_fm_loss(
+                    model, gt_actions, prefill_cache, n_diffusion_tokens, device, dtype,
+                    prefill_mask=attention_mask, rope_deltas=vlm_out.rope_deltas,
+                )
 
             optimizer.zero_grad()
             loss.backward()

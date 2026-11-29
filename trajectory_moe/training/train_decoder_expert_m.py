@@ -32,6 +32,7 @@ from transformers import AutoModel
 from alpamayo_r1 import helper
 from alpamayo_r1.models.alpamayo_r1 import AlpamayoR1
 from dataset import PhysicalAIAVDatasetInterface
+from trajectory_moe.training.train_decoder_expert import _compute_fm_loss
 
 logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", stream=sys.stdout)
 logger = logging.getLogger(__name__)
@@ -310,7 +311,8 @@ def train(args):
 
                 n_diffusion_tokens = raw_model.action_space.get_action_space_dims()[0]
                 loss = _compute_fm_loss(
-                    raw_model, gt_actions, prefill_cache, n_diffusion_tokens, device, dtype
+                    raw_model, gt_actions, prefill_cache, n_diffusion_tokens, device, dtype,
+                    prefill_mask=attention_mask, rope_deltas=vlm_out.rope_deltas,
                 )
 
             optimizer.zero_grad()
@@ -338,58 +340,6 @@ def train(args):
 
     if is_ddp:
         dist.destroy_process_group()
-
-
-def _compute_fm_loss(
-    model: AlpamayoR1,
-    gt_actions: torch.Tensor,
-    prefill_cache,
-    n_diffusion_tokens: int,
-    device: str,
-    dtype: torch.dtype,
-) -> torch.Tensor:
-    """Compute flow-matching loss using prefill KV cache (before CoC)."""
-    B = gt_actions.shape[0]
-
-    t = torch.rand(B, device=device, dtype=dtype)
-    noise = torch.randn_like(gt_actions)
-    t_bc = t[:, None, None]
-    x_t = (1 - t_bc) * noise + t_bc * gt_actions
-    target = gt_actions - noise
-
-    prefill_seq_len = prefill_cache.get_seq_length()
-    position_ids = torch.arange(n_diffusion_tokens, device=device)
-    position_ids = position_ids[None, None, :].expand(3, B, -1).clone()
-    position_ids = position_ids + prefill_seq_len
-
-    attention_mask = torch.zeros(
-        (B, 1, n_diffusion_tokens, prefill_seq_len + n_diffusion_tokens),
-        dtype=dtype,
-        device=device,
-    )
-
-    forward_kwargs = {}
-    if model.config.expert_non_causal_attention:  # type: ignore[union-attr]
-        forward_kwargs["is_causal"] = False
-
-    future_token_embeds = model.action_in_proj(x_t, t_bc)
-    if future_token_embeds.dim() == 2:
-        future_token_embeds = future_token_embeds.view(B, n_diffusion_tokens, -1)
-
-    expert_out = model.expert(
-        inputs_embeds=future_token_embeds,
-        position_ids=position_ids,
-        past_key_values=prefill_cache,
-        attention_mask=attention_mask,
-        use_cache=True,
-        **forward_kwargs,
-    )
-    prefill_cache.crop(prefill_seq_len)
-
-    last_hidden = expert_out.last_hidden_state[:, -n_diffusion_tokens:]
-    pred = model.action_out_proj(last_hidden).view(B, *model.action_space.get_action_space_dims())
-
-    return torch.nn.functional.mse_loss(pred, target)
 
 
 def _save_decoder_expert(model: AlpamayoR1, path: Path):
