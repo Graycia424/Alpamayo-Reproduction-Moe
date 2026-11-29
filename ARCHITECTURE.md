@@ -151,320 +151,22 @@ graph TB
 ```
 ---
 
-## 📁 完整文件树与详细注释
+## 代码和实验入口
 
-```
-Alpamayo-Reproduction-Moe/
-│
-├─── 🌐 根目录配置文件
-│    │
-│    ├─ README.md                     └─ 英文项目首页
-│    ├─ README_zh.md                  └─ 中文项目首页
-│    ├─ requirements.txt              └─ Python 依赖列表
-│    ├─ LICENSE                       └─ 开源协议
-│    └─ .gitignore                    └─ Git 忽略配置
-│
-├─── 📂 alpamayo_r1/                  【R1 模型核心包】
-│    │                                └─ 包含最新的 Macro-MoE 实现
-│    ├─ models/
-│    │  ├─ alpamayo_r1_moe.py        ⭐ MoE 主模型定义
-│    │  │   └─ AlpamayoR1MoE 类
-│    │  │      ├─ 3×轻量级 Expert
-│    │  │      ├─ Multimodal Router
-│    │  │      └─ Flow Matching 采样头
-│    │  │
-│    │  ├─ alpamayo_r1.py            ← 基线 R1 模型（单专家）
-│    │  ├─ action_in_proj.py          ← Action embedding 投影层
-│    │  └─ token_utils.py             ← Token 处理工具
-│    │
-│    └─ helper.py                     ← 数据处理辅助函数
-│         └─ get_processor()：VLM 处理器加载
-│         └─ create_message()：Prompt 组装
-│         └─ to_device()：设备转移
-│
-├─── 📂 alpamayo1_5/                  【1.5 基线包】
-│    │                                └─ 原版单专家实现
-│    ├─ models/
-│    │  └─ alpamayo1_5.py             ← 1.5 模型定义
-│    │
-│    └─ helper.py                     ← 数据处理函数
-│
-├─── 📂 cemare_moe/                   【Alpamayo 1.5 复现体系】
-│    │                                └─ 早期建立的基线评测框架
-│    ├─ README.md                     └─ 1.5 项目文档
-│    ├─ requirements.txt              └─ 1.5 依赖
-│    └─ inference_*.py                └─ 1.5 推理脚本
-│         ├─ inference_ade.py         └─ ADE 精度测试
-│         ├─ inference_vitz.py        └─ 可视化推理
-│         └─ inference_vqa.py         └─ VQA 功能验证
-│
-├─── 📂 trajectory_moe/               【R1 Macro-MoE 创新体系】⭐
-│    │                                └─ 核心工作所在
-│    │
-│    ├─ README.md                     ← 项目核心文档
-│    │   └─ 包含架构设计、创新点、实验结果
-│    │
-│    ├─── 📁 clustering/              【数据聚类分析工具】
-│    │    │
-│    │    ├─ cluster_gt_trajectories_xy.py
-│    │    │  └─ 特征: X,Y 位置差异
-│    │    │     用途: 基础空间聚类
-│    │    │     输出: 3 个簇（跟车/停车/转向）
-│    │    │
-│    │    ├─ cluster_gt_trajectories_xy_av.py
-│    │    │  └─ 特征: X,Y + 速度向量
-│    │    │     用途: 考虑速度信息的聚类
-│    │    │
-│    │    ├─ cluster_gt_trajectories_k_av.py
-│    │    │  └─ 特征: 路径曲率 K + 加速度
-│    │    │     用途: 动力学特征聚类
-│    │    │
-│    │    ├─ cluster_gt_trajectories_ak_av.py
-│    │    │  └─ 特征: 全部组合（完整特征）
-│    │    │     用途: 最细粒度聚类
-│    │    │
-│    │    └─ kmeans_plan.py           └─ K-Means 实现细节
-│    │        └─ hyperparameter: n_clusters=3
-│    │        └─ output: gt_clustering_results_3/
-│    │                   └─ cluster_labels.csv
-│    │
-│    ├─── 📁 training/                【三阶段训练脚本】
-│    │    │
-│    │    ├─── Stage 1: 单专家预训练 ───────────
-│    │    │
-│    │    ├─ train_single_expert.py   ⭐ [Stage 1.a]
-│    │    │  ├─ 输入: AlpamayoR1 10B (冻结VLM)
-│    │    │  ├─ 操作:
-│    │    │  │  1. 替换为 8 层动作专家
-│    │    │  │  2. 替换 action_in_proj (轻量化)
-│    │    │  │  3. 替换 action_out_proj (轻量化)
-│    │    │  │  4. 冻结 VLM
-│    │    │  │  5. 训练新模块 (KV-After-CoC)
-│    │    │  ├─ KV Cache: 来自 CoC 生成**后**
-│    │    │  ├─ 损失函数: Flow-Matching MSE
-│    │    │  ├─ 优化器: AdamW, lr=1e-4
-│    │    │  ├─ max_steps: 10000
-│    │    │  └─ 输出: single_expert.pt
-│    │    │
-│    │    ├─ train_single_expert_m.py ← [Stage 1.a-DDP]
-│    │    │  └─ 差异: DistributedDataParallel 支持
-│    │    │     使用: torchrun --nproc-per-node 4
-│    │    │
-│    │    ├─ train_decoder_expert.py  [Stage 1.b] Prefill 单专家
-│    │    │  ├─ 架构: 8 层动作解码器
-│    │    │  ├─ KV Cache: Prefill 阶段（CoC 前）
-│    │    │  └─ 输出: decoder_expert.pt
-│    │    │
-│    │    ├─ train_decoder_expert_m.py← [Stage 1.b-DDP]
-│    │    │
-│    │    ├─ train_cluster_expert.py   [Stage 1.c] 特化专家
-│    │    │  ├─ 输入: cluster_labels.csv
-│    │    │  ├─ 过滤: 仅保留特定聚类的数据
-│    │    │  ├─ 训练: 跟车专家 | 停车专家 | 转向专家
-│    │    │  └─ 输出: expert_0/1/2/ 单独权重
-│    │    │
-│    │    ├─── Stage 2: 路由器训练 ──────────────
-│    │    │
-│    │    └─ train_router.py          ⭐ [Stage 2]
-│    │       ├─ 输入: 冻结 VLM 最后一个有效 prefill token 的表征
-│    │       ├─ Router: MLP，隐藏宽度 256，输出三个专家分数
-│    │       ├─ 监督信号: cluster_label (GT)
-│    │       ├─ 损失: CrossEntropy
-│    │       ├─ 优化: AdamW, lr=1e-3
-│    │       ├─ max_steps: 5000
-│    │       └─ 输出: router.pt
-│    │
-│    │    ├─── Stage 3: MoE 联合微调 ──────────────
-│    │    │
-│    │    ├─ train_moe_finetune.py    ⭐ [Stage 3]
-│    │    │  ├─ 配置:
-│    │    │  │  ├─ 冻结: VLM
-│    │    │  │  ├─ 可训练: Router + 所有 Experts
-│    │    │  │
-│    │    │  ├─ 输入数据:
-│    │    │  │  ├─ Labeled clips (cluster_label)
-│    │    │  │  └─ Video + history trajectory
-│    │    │  │
-│    │    │  ├─ 训练过程:
-│    │    │  │  1. VLM Forward (frozen)
-│    │    │  │  2. Router Forward (trainable)
-│    │    │  │  3. 计算各专家逐样本的 Flow Matching 损失
-│    │    │  │  4. 用各样本的软 Gumbel-Softmax 权重汇总
-│    │    │  ├─ 联合损失: 路由交叉熵 + α × 加权轨迹损失
-│    │    │  │
-│    │    │  ├─ 优化器: AdamW, lr=1e-4
-│    │    │  ├─ max_steps: 10000
-│    │    │  └─ 输出: moe_checkpoints/final/
-│    │    │            ├─ router.pt
-│    │    │            ├─ expert_0.pt
-│    │    │            ├─ expert_1.pt
-│    │    │            └─ expert_2.pt（每个专家文件包含动作输入输出投影）
-│    │    │
-│    │    └─ train_moe_finetune_m.py  ← [Stage 3-DDP]
-│    │       └─ 多卡分布式版本
-│    │
-│    ├─── 📁 evaluation/              【量化评测体系】
-│    │    │
-│    │    ├─ eval_sample_inference.py [基线单专家]
-│    │    │  ├─ 模型: AlpamayoR1 (单一大专家)
-│    │    │  ├─ 输入: Clips from chunks 101-110
-│    │    │  ├─ 指标:
-│    │    │  │  └─ minADE (minimum average displacement error)
-│    │    │  │     公式: min_k ||pred_xy[k] - gt_xy||_2.mean()
-│    │    │  ├─ 输出: eval_samples_results.csv
-│    │    │  │   列: chunk, clip_id, t0_us, min_ade, coc
-│    │    │  └─ 作用: 记录 R1 基线的轨迹误差
-│    │    │
-│    │    ├─ eval_sample_inference_time.py [基线耗时分解]
-│    │    │  ├─ PyTorch Hook 插入:
-│    │    │  │  ├─ Vision Encoder 前后
-│    │    │  │  ├─ VLM Prefill 前后
-│    │    │  │  ├─ CoC 生成完成前后
-│    │    │  │  └─ Trajectory Decode 前后
-│    │    │  ├─ 输出: eval_samples_inference_time_results_timing.csv
-│    │    │  │   列: vision_encoder_s, prefilling_s, coc_generation_s, 
-│    │    │  │        traj_decoding_s
-│    │    │  └─ 作用: 分析 R1 基线各阶段耗时
-│    │    │
-│    │    ├─ eval_decoder_expert.py   [Prefill 单专家精度]
-│    │    │  ├─ 模型: 加载指定解码器及动作投影检查点
-│    │    │  ├─ 输出: eval_decoder_expert_results.csv
-│    │    │  └─ 用途: 对标单个轻量专家
-│    │    │
-│    │    ├─ eval_decoder_expert_time.py [Prefill 单专家耗时]
-│    │    │
-│    │    ├─ eval_single_expert.py    [轻量专家精度] ⭐
-│    │    │  ├─ 模型: 独立训练的轻量单专家
-│    │    │  ├─ 指标: minADE
-│    │    │  ├─ 输出: eval_light_expert_results.csv
-│    │    │  ├─ 数据: 3 个不同 t0_us 偏移
-│    │    │  └─ 作用: 记录单专家的逐片段轨迹误差
-│    │    │
-│    │    ├─ eval_single_expert_time.py [轻量专家耗时]
-│    │    │  └─ 输出: *_timing.csv
-│    │    │
-│    │    ├─ eval_moe.py              ⭐⭐ [MoE 完整评估]
-│    │    │  ├─ 配置:
-│    │    │  │  ├─ 加载: AlpamayoR1 基座、独立路由器和专家检查点
-│    │    │  │  ├─ Router: 已训练
-│    │    │  │  └─ Experts: 3个预训练权重
-│    │    │  │
-│    │    │  ├─ 实习评测记录: eval_moe_results.csv
-│    │    │  │  ├─ Prefill Top-1 命中聚类标签 9,216 / 9,620（95.80%）
-│    │    │  │  ├─ 同片段始终选专家 0 命中 8,706 / 9,620（90.50%）
-│    │    │  │  └─ 被选专家的平均 minADE 为 1.1134 m
-│    │    │  └─ 同预算评测: 同一清单运行 top1 和 fixed，离线 all 模式记录各专家误差
-│    │    │
-│    │    └─ 其他评测脚本...
-│    │       └─ 支持多角度细粒度评估
-│    │
-│    ├─── 📁 inference/               【推理与部署脚本】
-│    │    │
-│    │    ├─ inference_moe.py         ⭐ [单样本推理]
-│    │    │  ├─ 输入参数:
-│    │    │  │  ├─ --clip-id: 测试样本 ID
-│    │    │  │  ├─ --t0-us: 时间戳
-│    │    │  │  ├─ --model-dir 和 --moe-dir: R1 基座和 prefill MoE 检查点
-│    │    │  │  └─ --output-image: 输出可视化路径
-│    │    │  │
-│    │    │  ├─ 功能:
-│    │    │  │  1. 加载 R1 基座、路由器和三个专家
-│    │    │  │  2. 读取片段并编码图像和历史轨迹
-│    │    │  │  3. VLM prefill
-│    │    │  │  4. Router Forward (选择专家)
-│    │    │  │  5. Expert Forward (生成 Action)
-│    │    │  │  6. Flow Matching 采样 (生成轨迹)
-│    │    │  │
-│    │    │  ├─ 输出:
-│    │    │  │  ├─ 控制台:
-│    │    │  │  │  └─ 输出路由模式、专家 ID 和该片段的 minADE
-│    │    │  │  └─ 图像: 由 --output-image 指定的候选轨迹与真实轨迹 BEV
-│    │    │  │
-│    │    │  └─ 用途: 演示与调试
-│    │    │
-│    │    ├─ inference_moe_eval.py    [批量推理与评估]
-│    │    │  ├─ 输入:
-│    │    │  │  ├─ --checkpoint: 打包的 CoC MoE 检查点
-│    │    │  │  ├─ --chunk-start/end: Clip 范围
-│    │    │  │  ├─ --num-clips: 限制样本数
-│    │    │  │  └─ --num-traj-samples: 采样次数
-│    │    │  │
-│    │    │  ├─ 功能:
-│    │    │  │  1. 批量加载 Clips
-│    │    │  │  2. 逐个运行推理
-│    │    │  │  3. 计算 minADE
-│    │    │  │  4. 统计平均值与分布
-│    │    │  │
-│    │    │  ├─ 输出: 含路由输入、解码条件、专家 ID、minADE 和状态的逐片段 CSV
-│    │    │  │
-│    │    │  └─ 用途: 性能验证与报告生成
-│    │    │
-│    │    └─ inference_vqa.py         [VQA 验证（1.5）]
-│    │       ├─ 模型: Alpamayo1_5 (基线)
-│    │       ├─ 功能:
-│    │       │  1. 加载视频帧
-│    │       │  2. 询问场景描述
-│    │       │  3. 获取交通要素分析
-│    │       │
-│    │       ├─ 问题例如:
-│    │       │  ├─ "Describe the scene."
-│    │       │  └─ "What are the key traffic elements?"
-│    │       │
-│    │       └─ 作用: 验证 VLM 多模态理解能力
-│    │
-│    └─ plans/                         └─ 设计文档
-│         └─ moe_architecture_design.md ← 详细的架构蓝图
-│
-├─── 📂 其他工具脚本
-│    │
-│    ├─ dataset.py                    【数据加载核心】
-│    │  ├─ 功能:
-│    │  │  ├─ PhysicalAIAVDatasetInterface 类
-│    │  │  ├─ 动态加载 features.csv
-│    │  │  ├─ 加载 clip_index.parquet
-│    │  │  └─ 加载相机内外参
-│    │  │
-│    │  ├─ 路径动态解析 (修复):
-│    │  │  ├─ 使用 pathlib.Path(__file__).parent.resolve()
-│    │  │  ├─ 支持相对路径
-│    │  │  └─ 避免硬编码 /data/ 或 /root/
-│    │  │
-│    │  └─ 输出: Video frames, positions, rotations
-│    │
-│    ├─ egomotion.py                  【自车运动计算】
-│    │  └─ 根据 IMU/Lidar 数据计算自车移动
-│    │
-│    ├─ video.py                      【视频处理】
-│    │  └─ 视频帧提取、转换
-│    │
-│    ├─ tf.py                         【坐标变换】
-│    │  └─ 世界坐标 ↔ 车体坐标转换
-│    │
-│    ├─ interpolation.py              【轨迹插值】
-│    │  └─ 轨迹重采样与平滑
-│    │
-│    ├─ features.csv                  【特征文件】
-│    │  └─ 预计算的图像/轨迹特征
-│    │
-│    └─ requirements.txt              【依赖列表】
-│         ├─ torch >= 1.13
-│         ├─ transformers >= 4.30
-│         ├─ pandas
-│         ├─ numpy
-│         └─ ...
-│
-└─── 📁 notebooks/                   【可选的分析笔记本】
-     ├─ trajectory_analysis.ipynb     ← 聚类可视化
-     ├─ metrics_evaluation.ipynb      ← 评估指标分析
-     └─ timing_breakdown.ipynb        ← 耗时分解可视化
-
-```
-
----
+| 任务 | 文件 |
+| --- | --- |
+| 准备 PhysicalAI 输入 | [数据读取](dataset.py)和[特征文件索引](features.csv) |
+| 按驾驶模式训练专家 | [运动学聚类](trajectory_moe/clustering/)、[按簇训练专家](trajectory_moe/training/train_cluster_expert.py)和[prefill 路由训练](trajectory_moe/training/train_router.py) |
+| 联合微调 | [单卡训练](trajectory_moe/training/train_moe_finetune.py)和[分布式训练](trajectory_moe/training/train_moe_finetune_m.py) |
+| 运行 R1 推理和配对评测 | [单片段演示](trajectory_moe/inference/inference_moe.py)、[逐专家评测](trajectory_moe/evaluation/eval_moe.py)和[配对汇总](trajectory_moe/evaluation/compare_routes.py) |
+| 查看 R1 结果 | [实习评测记录](trajectory_moe/DATASET_ANALYSIS.md)和[同预算对照步骤](trajectory_moe/README.md#相同预算下比较-top-1-与固定专家) |
+| 运行 Alpamayo 1.5 相机消融 | [相机预设](cemare_moe/camera_presets.py)、[批量评测](cemare_moe/run_multiple_clips.py)和[实验说明](cemare_moe/README_zh.md) |
+| 运行交互示例 | [基础推理](notebooks/inference.ipynb)、[相机数量](notebooks/inference_cam_num.ipynb)、[导航条件](notebooks/inference_nav.ipynb)和[视觉问答](notebooks/inference_vqa.ipynb) |
 
 ## 🔄 数据流向关键路径
 
 ### 路径 1：离线数据聚类（一次性）
+
 ```
 原始轨迹数据
     ↓
@@ -478,6 +180,7 @@ cluster_gt_trajectories_*.py
 ```
 
 ### 路径 2：训练流水线（3 阶段）
+
 ```
 Stage 1: 单专家预训练
 ├─ 输入: AlpamayoR1 + cluster_labels.csv
@@ -507,6 +210,7 @@ Stage 3: MoE 联合微调
 带 CoC 的路径使用打包的 `AlpamayoR1MoE` 检查点，可分别切换路由输入与专家解码上下文。[CoC 对照](trajectory_moe/README.md#coc-对照)
 
 ### 路径 4：评测管线
+
 ```
 推理结果 (pred_xyz, pred_rot)
     + Ground Truth (gt_xyz, gt_rot)
@@ -522,47 +226,6 @@ eval_moe.py
 ├─ 9,620 个 MoE 片段，平均 minADE 1.1134 m
 ├─ Prefill 路由命中率 95.80%，多数类基线 90.50%
 └─ 轻量专家的轨迹解码阶段实测约 1.8 秒
-```
-
----
-
-## 📊 关键文件间的依赖关系
-
-```
-train_single_expert.py
-    ├─ import: alpamayo_r1.models.alpamayo_r1 (基座模型)
-    ├─ import: dataset.PhysicalAIAVDatasetInterface
-    ├─ import: alpamayo_r1.helper (处理函数)
-    └─ 生成: single_expert.pt
-
-train_router.py
-    ├─ import: train_decoder_expert (复用 dataset/collate_fn)
-    ├─ import: train_decoder_expert.build_model_with_light_expert
-    └─ 生成: router.pt
-
-train_moe_finetune.py
-    ├─ import: train_decoder_expert (轻量专家定义)
-    ├─ import: train_router (Router 定义)
-    ├─ import: cluster_labels.csv (聚类标签)
-    ├─ 依赖: single_expert.pt (Stage 1 输出)
-    ├─ 依赖: router.pt (Stage 2 输出)
-    └─ 生成: moe_checkpoints/final/
-
-eval_moe.py
-    ├─ import: train_decoder_expert (轻量专家定义)
-    ├─ import: train_router.ExpertRouter
-    ├─ 依赖: moe_checkpoints/final/ (MoE 模型)
-    ├─ 依赖: cluster_labels.csv (GT 标签)
-    └─ 输出: eval_moe_results.csv
-
-inference_moe.py
-    ├─ 默认使用 eval_moe.py 的 prefill 路由与轻量专家
-    ├─ --checkpoint 切换到带独立路由与解码开关的打包模型
-    └─ 输出由 --output-image 指定的 BEV 图
-
-inference_vqa.py
-    ├─ import: alpamayo1_5.models.alpamayo1_5.Alpamayo1_5
-    └─ 用于: 验证基线 VQA 能力（1.5）
 ```
 
 ---

@@ -4,9 +4,9 @@
 
 ### 📊 评估数据集（Evaluation Datasets）
 
-评估数据集位置：`trajectory_moe/evaluation/`
+以下四份轨迹评测 CSV 以 `(clip_id, t0_us)` 标识样本，末尾各有四行汇总文字。复算时只读取片段 ID 和观察时刻有效的样本行。下列标准差按该次评测的全部样本计算（`ddof=0`）。
 
-#### 1️⃣ **eval_samples_results.csv** - 基线Decoder评估
+#### 1️⃣ [eval_samples_results.csv](evaluation/eval_samples_results.csv) - 基线 Decoder 评估
 - **用途**：记录 Alpamayo R1 基线解码器的轨迹误差。
 - **数据来源**：验证集
 - **样本数**：2,805 个
@@ -16,11 +16,10 @@
   - 范围：[0.000960, 10.532852] m
   - 标准差：1.003071 m
 - **文件结构**：chunk, clip_id, t0_us, min_ade, coc (Chain of Thought)
-- **备注**：最后4行为统计摘要
 
 ---
 
-#### 2️⃣ **eval_light_expert_results.csv** - 轻量专家评估
+#### 2️⃣ [eval_light_expert_results.csv](evaluation/eval_light_expert_results.csv) - 轻量专家评估
 - **用途**：记录单个轻量专家的轨迹误差。
 - **数据来源**：验证集（与基线Decoder相同的2,805个样本）
 - **样本数**：2,805 个
@@ -33,7 +32,7 @@
 
 ---
 
-#### 3️⃣ **eval_decoder_expert_results.csv** - Prefill 单专家评估
+#### 3️⃣ [eval_decoder_expert_results.csv](evaluation/eval_decoder_expert_results.csv) - Prefill 单专家评估
 - **用途**：记录 `eval_decoder_expert.py` 对单个解码检查点的评估。
 - **数据来源**：验证集（相同的2,805个样本）
 - **样本数**：2,805 个
@@ -46,7 +45,7 @@
 
 ---
 
-#### 4️⃣ **eval_moe_results.csv** - MoE完整系统评估 ⭐
+#### 4️⃣ [eval_moe_results.csv](evaluation/eval_moe_results.csv) - MoE 完整系统评估
 - **用途**：MoE完整系统的性能评估（3个专家 + 路由器）
 - **数据来源**：R1 MoE 评测集，按 `(clip_id, t0_us)` 计有 **9,620 个**片段。
 - **关键指标**：
@@ -57,19 +56,23 @@
   - **prefill 路由与运动学聚类标签一致**：9,216 / 9,620（**95.80%**）
 - **文件结构**：clip_id, t0_us, gt_cluster, pred_cluster, router_correct, min_ade
 - **聚类分布**：
-  - **预测簇**：Cluster 0 (92.8%), Cluster 1 (4.2%), Cluster 2 (3.0%)
-  - **真值簇**：Cluster 0 (90.5%), Cluster 1 (5.3%), Cluster 2 (4.2%)
+  - **预测簇**：簇 0 有 8,931 个，簇 1 有 402 个，簇 2 有 287 个。
+  - **真值簇**：簇 0 有 8,706 个，簇 1 有 513 个，簇 2 有 401 个。
 - **备注**：包含地面真值簇标签和路由器预测，用于分析专家路由效能
 
 ---
 
 ### ⏱️ 推理时间评估数据集
 
-#### **eval_samples_inference_time_results.csv** & **_timing.csv**
+#### R1 基线计时
+
+[逐片段结果](evaluation/eval_samples_inference_time_results.csv) · [阶段耗时](evaluation/eval_samples_inference_time_results_timing.csv)
 - **用途**：基线Decoder的推理时间分解
 - **时间阶段**：Vision、Prefill、CoC、Decode 各阶段耗时
 
-#### **eval_decoder_expert_time_results.csv** & **_timing.csv**
+#### Prefill 单专家计时
+
+[逐片段结果](evaluation/eval_decoder_expert_time_results.csv) · [阶段耗时](evaluation/eval_decoder_expert_time_results_timing.csv)
 - **用途**：记录 prefill 单专家的视觉编码、prefill 和轨迹解码时间。
 
 ---
@@ -99,15 +102,15 @@ Top-1 命中了 590 个簇 1 或 2 的片段，同时把 80 个簇 0 片段分�
 
 ### 🏗️ 训练数据集信息
 
-**位置**：`trajectory_moe/clustering/` 和 训练脚本中
+聚类脚本将 `cluster_labels.csv` 写入指定的输出目录，训练脚本通过 `--cluster-labels` 读取这份文件。[聚类脚本](clustering/) · [路由训练](training/train_router.py)
 
 #### 聚类标签数据集
 - **文件**：cluster_labels.csv
 - **样本数**：
   - 初期：174,620 个（不均衡）
-    - Cluster 0: 154,338 (92.4%)
-    - Cluster 1: 9,756 (5.8%)
-    - Cluster 2: 10,526 (6.3%)
+    - Cluster 0: 154,338
+    - Cluster 1: 9,756
+    - Cluster 2: 10,526
   - 后期：174,620 个（平衡版本）
     - Cluster 0-2: 各58K个
 - **用途**：为路由器和聚类专家提供监督信号
@@ -147,30 +150,3 @@ Top-1 命中了 590 个簇 1 或 2 的片段，同时把 80 个簇 0 片段分�
 4. **逐片段检验专家分工**
    - 在相同输入、初始噪声和采样预算下，比较实际 Top-1 与验证集选定的固定专家。离线运行另外两位专家，检查命中聚类标签的片段是否也选到了误差最低的专家。
 
----
-
-### 📋 CSV文件位置总结
-
-```
-trajectory_moe/evaluation/
-├── eval_samples_results.csv              [2,805]  基线Decoder
-├── eval_moe_results.csv                  [9,620]  MoE系统 ⭐
-├── eval_light_expert_results.csv         [2,805]  轻量专家
-├── eval_decoder_expert_results.csv       [2,805]  Prefill 单专家
-├── eval_samples_inference_time_results.csv
-├── eval_samples_inference_time_results_timing.csv
-├── eval_decoder_expert_time_results.csv
-└── eval_decoder_expert_time_results_timing.csv
-
-trajectory_moe/clustering/
-├── cluster_labels.csv                    [174,620] 聚类标签
-└── cluster_gt_trajectories_*.py          生成聚类脚本
-
-其他:
-├── features.csv                          根目录特征文件
-└── cemare_moe/log/labels.csv             摄像头标签
-```
-
----
-
-所有CSV文件已在末尾添加统计摘要行，记录样本数、Min ADE统计等关键指标。

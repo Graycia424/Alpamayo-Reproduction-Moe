@@ -1,4 +1,6 @@
-﻿# Alpamayo-R1 MoE 架构设计文档
+# Alpamayo R1 MoE 早期设计草案
+
+这份草案记录实习阶段考虑的 CoT 与图像特征融合、专家结构和训练目标。实习评测采用的 prefill 路由及其结果见 [R1 实验说明](../README.md)。
 
 ## 1. 架构概述
 
@@ -11,7 +13,7 @@
 
 ## 2. 架构流程图
 
-`mermaid
+```mermaid
 flowchart TD
     subgraph Frozen
         VLM[VLM - Qwen3-VL - Frozen]
@@ -31,7 +33,7 @@ flowchart TD
     Expert_Select --> |expert_1| E1[Expert 1 - Lightweight Transformer]
     Expert_Select --> |expert_2| E2[Expert 2 - Lightweight Transformer]
 
-    subgraph Each Expert
+    subgraph EachExpert["Each Expert"]
         ActionInProj[action_in_proj: noisy action + t -> embeddings]
         ExpertModel[Expert Transformer Decoder + KV Cache]
         ActionOutProj[action_out_proj: hidden -> velocity field]
@@ -44,13 +46,13 @@ flowchart TD
 
     FM --> ActionSpace[Action Space -> Trajectory]
     ActionSpace --> Output[pred_xyz, pred_rot]
-`
+```
 
 ## 3. 算法流程对比
 
 ### 3.1 原始流程（单 Expert）
 
-`	ext
+```text
 VLM.generate() -> CoT tokens + KV cache
                         |
                         v
@@ -64,11 +66,11 @@ VLM.generate() -> CoT tokens + KV cache
                         |
                         v
               action_space.action_to_traj() -> pred_xyz, pred_rot
-`
+```
 
 ### 3.2 MoE 推理流程
 
-`	ext
+```text
 VLM.generate() -> CoT tokens + KV cache + hidden_states
                         |
                         v
@@ -85,13 +87,13 @@ VLM.generate() -> CoT tokens + KV cache + hidden_states
                         |
                         v
               action_space.action_to_traj() -> pred_xyz, pred_rot
-`
+```
 
 ## 4. 关键模块设计
 
 ### 4.1 Router (Alpamayo_r1/models/router.py)
 
-`python
+```python
 class ExpertRouter(nn.Module):
     "`"`"
     输入：
@@ -109,7 +111,7 @@ class ExpertRouter(nn.Module):
       - gate_logits: [B, num_experts]  用于计算 load balancing loss
       - expert_idx: [B]  选中的 expert 索引
     "`"`"
-`
+```
 
 **关键设计点**：
 - 训练时使用 **Straight-Through Gumbel-Softmax**，forward 走 hard one-hot，backward 走 soft gradient，保证梯度传回 router。
@@ -132,38 +134,38 @@ class ExpertRouter(nn.Module):
 
 #### Flow Matching Loss（每个 expert 内部计算）
 与原始版本一致：
-`	ext
+```text
 L_fm = MSE(predicted_velocity_field, target_velocity_field)
-`
+```
 
 其中 target velocity field 取 flow matching 直线插值路径的目标：
-`	ext
+```text
 x_t = (1-t) * noise + t * x_1
 v_target = x_1 - noise
-`
+```
 
 #### Load Balancing Loss
 引入 Switch Transformer 的负载均衡损失，防止特定 expert 饿死或未被选择：
 
-`	ext
+```text
 L_balance = num_experts * sum_i(f_i * p_i)
 
 其中：
   f_i = 第i个expert被选中的比例（当前batch内）
   p_i = router对第i个expert的平均gate概率（softmax后）
-`
+```
 
 确保每个 expert 都能被均匀选择时，L_balance 最小。
 
 #### 总损失
-`	ext
+```text
 L_total = L_fm + alpha * L_balance
-`
+```
 alpha 为平衡系数（如 0.01~0.1）。
 
 ### 4.4 Config (Alpamayo_r1/config.py)
 
-`python
+```python
 class AlpamayoR1MoEConfig(AlpamayoR1Config):
     model_type = "alpamayo_r1_moe"
     
@@ -176,11 +178,11 @@ class AlpamayoR1MoEConfig(AlpamayoR1Config):
         **kwargs,
     ):
         ...
-`
+```
 
 ### 4.5 MoE 主模型 (Alpamayo_r1/models/alpamayo_r1_moe.py)
 
-`python
+```python
 class AlpamayoR1MoE(ReasoningVLA):
     "`"`"MoE版本的Alpamayo R1模型"`"`"
     
@@ -206,7 +208,7 @@ class AlpamayoR1MoE(ReasoningVLA):
     #   3. 选中的 expert 计算 flow matching loss
     #   4. 计算 load balancing loss
     #   5. 返回总损失
-`
+```
 
 ## 5. 提取 VLM Hidden States 的方法
 
@@ -214,12 +216,12 @@ class AlpamayoR1MoE(ReasoningVLA):
 
 VLM generate 时使用 output_hidden_states=True，获取最后一层的 hidden states。CoT token 的位置可以通过 special token <|cot_start|> 和 <|cot_end|> 定位。
 
-`python
+```python
 # 在 vlm_outputs 中找到 cot 范围
 cot_start_id = tokenizer.convert_tokens_to_ids('<|cot_start|>')
 cot_end_id = tokenizer.convert_tokens_to_ids('<|cot_end|ข้อง>')
 # 截取对应位置的 hidden states
-`
+```
 
 ### 5.2 Image Hidden States（camera_front_wide_120fov）
 
@@ -229,7 +231,7 @@ VLM 的 input_ids 中包含图像 token。camera_front_wide_120fov 对应的图�
 
 ## 6. 文件结构设计
 
-`	ext
+```text
 alpamayo_r1/
 ├── config.py                    # 新增 AlpamayoR1MoEConfig
 ├── models/
@@ -245,11 +247,11 @@ alpamayo_r1/
 │   ├── ...
 train_moe.py                     # MoE训练脚本
 inference_moe.py                 # MoE推理脚本
-`
+```
 
 ## 7. 训练流程
 
-`mermaid
+```mermaid
 flowchart TD
     Data[Training Data: images + history_traj + future_traj] --> VLM_FWD[VLM Forward - Frozen]
     VLM_FWD --> HS[Hidden States]
@@ -258,7 +260,7 @@ flowchart TD
     HS --> Extract[Extract CoT + Img Hidden States]
     Extract --> Router[Router -> expert_idx, gate_logits]
     
-    Router --> |expert_idx| FM_Train[Flow Matching Training]
+    Router --> |expert_idx| StepFn
     
     subgraph FM_Train[Flow Matching Training Step]
         GT[Ground Truth Action x1] --> Interp[x_t = 1-t x noise + t x x1]
@@ -277,11 +279,11 @@ flowchart TD
     L_BAL --> L_TOTAL
     
     L_TOTAL --> Backward[Backward - update Router + Experts + Projections]
-`
+```
 
 ## 8. 推理流程
 
-`mermaid
+```mermaid
 flowchart TD
     Input[Input Data] --> VLM_GEN[VLM Generate - autoregressive CoT]
     VLM_GEN --> CoT_HS[CoT Hidden States]
@@ -298,40 +300,40 @@ flowchart TD
     StepFn --> Sample[diffusion.sample - Euler ODE]
     Sample --> Action[sampled_action]
     Action --> Traj[action_space.action_to_traj -> pred_xyz, pred_rot]
-`
+```
 
 ## 9. 关键实现细节
 
 ### 9.1 Straight-Through Gumbel-Softmax
 
 训练时 Router 使用 ST Gumbel-Softmax 保证梯度可微：
-`python
+```python
 # forward: hard one-hot (argmax)
 # backward: soft gradient (通过 Gumbel-Softmax回传)
 y_soft = F.gumbel_softmax(logits, tau=1.0, hard=False)
 idx = y_soft.argmax(dim=-1)
 y_hard = F.one_hot(idx, num_experts).float()
 gate = y_hard - y_soft.detach() + y_soft  # straight-through 技巧
-`
+```
 
 ### 9.2 Expert 选通的 Batch 处理
 
 由于采用 hard routing，同一 batch 内不同样本可能选择不同 expert，实现方式：
-`python
+```python
 # 按 expert 索引遍历
 for eid in range(num_experts):
     mask = (expert_idx == eid)
     if mask.any():
         # 只有选中该 expert 的样本才执行 forward
         output[mask] = experts[eid](input[mask], ...)
-`
+```
 
 ### 9.3 VLM 参数冻结
 
-`python
+```python
 for param in self.vlm.parameters():
     param.requires_grad = False
-`
+```
 
 ### 9.4 Hidden States 提取
 
